@@ -46,11 +46,11 @@ openaevc-conformance = { path = "crates/openaevc-conformance" }
 openaevc-testkit = { path = "crates/openaevc-testkit" }
 proptest = "1"
 schemars = "1"
-base64 = "0.22"
-sha2 = "0.10"
+base64 = "0.23"
+sha2 = "0.11"
 ed25519-dalek = { version = "2", features = ["rand_core", "zeroize"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 tempfile = "3"
 tokio = { version = "1", features = ["sync"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "http2", "json", "tokio"] }
@@ -65,7 +65,7 @@ rcgen = "0.14"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 clap = { version = "4", features = ["derive", "env"] }
-toml = "0.8"
+toml = "1.2"
 
 # Hashing and signatures dominate test time in unoptimized builds (extensions hash their own
 # executables on every handshake).

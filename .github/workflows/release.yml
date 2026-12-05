@@ -14,18 +14,18 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with: { fetch-depth: 0 }
       # A release is cut only from a commit already on master (which passed ci.yml).
       - name: Release commit is on master
         run: git merge-base --is-ancestor "$GITHUB_SHA" origin/master
       - run: rustup show
       # Scenario J drives the daemon from every SDK.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with: { node-version: "22" }
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with: { python-version: "3.12" }
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with: { go-version: "1.24" }
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
@@ -43,7 +43,7 @@ jobs:
       - run: cargo test --release --locked -p openaevcd --test scenario_k -- --nocapture
         env:
           OPENAEVC_CONFORMANCE_REPORT_DIR: conformance
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: release-conformance
@@ -68,7 +68,7 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup show
       - run: cargo build --release --locked -p openaevcd -p openaevc-conformance-cli -p openaevc-inspect
         env:
@@ -82,10 +82,10 @@ jobs:
           for b in openaevcd openaevc-conformance openaevc-inspect; do
             cp "target/release/$b$exe" "dist/$b-${{ matrix.target }}$exe"
           done
-      - uses: actions/attest-build-provenance@v2
+      - uses: actions/attest-build-provenance@v4
         with:
           subject-path: dist/*
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: bin-${{ matrix.target }}
           path: dist/*
@@ -95,14 +95,14 @@ jobs:
     needs: verify
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: anchore/sbom-action@v0
         with:
           path: .
           format: spdx-json
           output-file: openaevc.spdx.json
           upload-artifact: false
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: sbom
           path: openaevc.spdx.json
@@ -114,8 +114,8 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with: { path: dist, merge-multiple: true }
       - name: Source, schemas and fixtures
         run: |
@@ -132,7 +132,7 @@ jobs:
           for f in *; do
             cosign sign-blob --yes --output-signature "$f.sig" --output-certificate "$f.pem" "$f"
           done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release
           path: dist/*
@@ -146,19 +146,36 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup show
+      # Every publish step skips a version its registry already has, so a failed publish is
+      # retried with "Re-run failed jobs".
       # `openaevc` is the only crate published to crates.io; every other package is publish = false.
-      - run: cargo publish -p openaevc --locked
+      - name: Publish openaevc to crates.io
+        run: |
+          v=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="openaevc") | .version')
+          if curl -sf -A "openaevc-release (github.com/calvehq/openaevc)" "https://crates.io/api/v1/crates/openaevc/$v" >/dev/null; then
+            echo "openaevc $v already on crates.io; skipping"
+          else
+            cargo publish -p openaevc --locked
+          fi
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-      - uses: actions/setup-node@v4
-        with: { node-version: "22", registry-url: "https://registry.npmjs.org" }
-      - working-directory: sdk/typescript
-        run: npm ci && npm run build && npm publish --provenance --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-      - uses: actions/setup-python@v5
+      # npm trusted publishing (OIDC, provenance included): no token secret. Needs npm >= 11.5.1.
+      - uses: actions/setup-node@v7
+        with: { node-version: "22" }
+      - name: Publish @openaevc/sdk to npm
+        working-directory: sdk/typescript
+        run: |
+          npm install -g npm@^11.5.1
+          npm ci && npm run build
+          pkg="$(node -p 'require("./package.json").name')@$(node -p 'require("./package.json").version')"
+          if npm view "$pkg" version >/dev/null 2>&1; then
+            echo "$pkg already on npm; skipping"
+          else
+            npm publish --provenance --access public
+          fi
+      - uses: actions/setup-python@v7
         with: { python-version: "3.12" }
       - working-directory: sdk/python
         run: python -m pip install build twine && python -m build && twine check dist/*
@@ -166,3 +183,4 @@ jobs:
       - uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: sdk/python/dist
+          skip-existing: true
