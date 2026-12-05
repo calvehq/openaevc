@@ -289,7 +289,8 @@ async fn tls_listener_requires_tls_clients() {
     let h = Harness::new();
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
     let cert_der = rustls_pki_types::CertificateDer::from(cert.cert.der().to_vec());
-    let key_der = rustls_pki_types::PrivateKeyDer::try_from(cert.key_pair.serialize_der()).unwrap();
+    let key_der =
+        rustls_pki_types::PrivateKeyDer::try_from(cert.signing_key.serialize_der()).unwrap();
     let acceptor = server::tls_acceptor(vec![cert_der.clone()], key_der).unwrap();
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
