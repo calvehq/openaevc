@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "openaevc"
-version = "0.1.0"
+version = "0.1.1"
 description = "OpenAEVC Python client SDK (protocol 0.1.0); standard library only"
 license = { text = "Apache-2.0" }
 readme = "README.md"

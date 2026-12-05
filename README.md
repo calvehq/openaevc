@@ -1,6 +1,5 @@
 <!--
   OpenAEVC README
-
   Repo-ready assets expected under ./assets:
   - assets/open-aevc-head-logo.png
 -->
@@ -22,12 +21,14 @@
 
 ## Install
 
+The versioned 0.1.1 install examples below apply once the release is published.
+
 | What | How |
 | --- | --- |
 | Daemon and tools (`openaevcd`, `openaevc-inspect`, `openaevc-conformance`) | signed binaries on [GitHub Releases](https://github.com/calvehq/openaevc/releases) |
 | Python SDK | `pip install openaevc` |
 | TypeScript SDK | `npm i @openaevc/sdk` |
-| Go SDK | `go get github.com/calvehq/openaevc/sdk/go@v0.1.0` |
+| Go SDK | `go get github.com/calvehq/openaevc/sdk/go@v0.1.1` |
 | Rust crate (protocol, runtime, transport, extension contract) | `cargo add openaevc` ([features](crates/openaevc/README.md)) |
 
 **[Getting started](docs/getting-started/README.md)**: run the daemon and take a first change to an immutable Baseline in Python, TypeScript, Go or Rust.

@@ -9,10 +9,10 @@ In about ten minutes you will run the reference daemon, create a Namespace, and 
 
 ## 1. Install the tools
 
-Download the binaries for your platform from the [v0.1.0 release](https://github.com/calvehq/openaevc/releases/tag/v0.1.0): `openaevcd` (the daemon), `openaevc-inspect` (decode, digest and verify) and `openaevc-conformance` (the conformance suite).
+Once 0.1.1 is published, download the binaries for your platform from the [releases page](https://github.com/calvehq/openaevc/releases): `openaevcd` (the daemon), `openaevc-inspect` (decode, digest and verify) and `openaevc-conformance` (the conformance suite).
 
 ```sh
-base=https://github.com/calvehq/openaevc/releases/download/v0.1.0
+base=https://github.com/calvehq/openaevc/releases/download/v0.1.1
 target=x86_64-unknown-linux-gnu          # or aarch64-apple-darwin; on Windows use the .exe files
 for b in openaevcd openaevc-inspect; do curl -fLO "$base/$b-$target"; done
 curl -fLO "$base/SHA256SUMS" && sha256sum -c --ignore-missing SHA256SUMS
@@ -119,7 +119,7 @@ console.log({ namespace, pack, state: result.state, promoted, baseline, valid })
 ### Go
 
 ```sh
-go get github.com/calvehq/openaevc/sdk/go@v0.1.0
+go get github.com/calvehq/openaevc/sdk/go@v0.1.1
 ```
 
 ```go
@@ -183,8 +183,8 @@ The Rust client SDK (`openaevc-sdk`) is not on crates.io yet; take it and the `o
 
 ```toml
 [dependencies]
-openaevc = { git = "https://github.com/calvehq/openaevc", tag = "v0.1.0", features = ["full"] }
-openaevc-sdk = { git = "https://github.com/calvehq/openaevc", tag = "v0.1.0" }
+openaevc = { git = "https://github.com/calvehq/openaevc", tag = "v0.1.1", features = ["full"] }
+openaevc-sdk = { git = "https://github.com/calvehq/openaevc", tag = "v0.1.1" }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 ```
