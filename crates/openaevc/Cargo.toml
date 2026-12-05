@@ -59,7 +59,7 @@ base64.workspace = true
 schemars.workspace = true
 sha2.workspace = true
 ed25519-dalek.workspace = true
-rand_core.workspace = true
+getrandom.workspace = true
 rusqlite = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 tokio-stream = { version = "0.1", features = ["sync"], optional = true }
