@@ -1,5 +1,6 @@
 <!--
   OpenAEVC README
+
   Repo-ready assets expected under ./assets:
   - assets/open-aevc-head-logo.png
 -->
