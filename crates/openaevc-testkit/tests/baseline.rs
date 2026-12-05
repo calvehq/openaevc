@@ -84,7 +84,7 @@ fn terminal_value_conflicts_need_explicit_ordering() {
         .create_baseline(&root, ns, vec![a, b], vec![ordered])
         .unwrap();
     let body = &baseline(&h, &root, ns, receipt_id(&r))["envelope"]["body"];
-    assert_eq!(body["facts"]["kv.members"], 2);
+    assert_eq!(body["facts"]["org.openaevc.reference.kv.members"], 2);
     assert_eq!(body["facts"]["composition.members"], 2);
 }
 

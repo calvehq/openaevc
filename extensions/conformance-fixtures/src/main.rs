@@ -177,8 +177,14 @@ impl Extension for Fixture {
                     .map(|p| p.display().to_string())
                     .unwrap_or_default();
                 let mut facts = Facts::new();
-                facts.insert("fixture.probe.env".into(), FactValue::Set(env));
-                facts.insert("fixture.probe.cwd".into(), FactValue::Text(cwd));
+                facts.insert(
+                    "org.openaevc.conformance.probe.env".into(),
+                    FactValue::Set(env),
+                );
+                facts.insert(
+                    "org.openaevc.conformance.probe.cwd".into(),
+                    FactValue::Text(cwd),
+                );
                 serde_json::to_value(VerifyOutput {
                     status: VerificationStatus::Pass,
                     findings: vec![],

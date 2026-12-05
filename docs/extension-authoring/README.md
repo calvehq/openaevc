@@ -49,6 +49,14 @@ ExtensionManifest {
 | `evaluate`        | Return a verdict and integer metrics                       | resource.read, clock.read      |
 | `compose`         | Validate a Baseline's members for this domain              | none                           |
 
+Beginning with OpenAEVC 0.1.1, extension facts must be in the producing extension's
+registered ID namespace. The rule applies to returned facts and `fact.emit`
+calls. Runtime-owned namespaces are reserved, and duplicate or oversized facts
+are rejected. The reference KV extension now emits
+`org.openaevc.reference.kv.{count,keys,members}`. Update policies that use the
+former `kv.*` keys. If a qualification or promotion rejects historical facts,
+rerun verification with a conforming extension.
+
 Answer operations for kinds you did not declare with an error. Be deterministic: the same inputs must produce the same outputs, since results are recorded as evidence.
 
 ## 3. Build, install, register

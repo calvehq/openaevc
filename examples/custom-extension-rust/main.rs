@@ -102,7 +102,7 @@ impl Extension for Counter {
                 );
                 let total = totals(&effects).get(name).copied().unwrap_or(0);
                 let mut facts = Facts::new();
-                facts.insert(format!("counter.{name}.total"), FactValue::Int(total));
+                facts.insert(format!("{ID}.{name}.total"), FactValue::Int(total));
                 out(VerifyOutput {
                     status: if total >= min {
                         VerificationStatus::Pass
