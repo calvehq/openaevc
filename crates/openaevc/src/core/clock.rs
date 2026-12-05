@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use crate::protocol::Timestamp;
-use rand_core::RngCore;
 
 pub trait Clock: Send + Sync {
     fn now(&self) -> Timestamp;
@@ -129,7 +128,7 @@ impl IdGenerator for UuidV7Ids {
     fn next_bytes(&self) -> [u8; 16] {
         let ms = (self.clock.now().unix_nanos() / 1_000_000).max(0) as u64;
         let mut rand = [0u8; 10];
-        rand_core::OsRng.fill_bytes(&mut rand);
+        getrandom::fill(&mut rand).expect("failed to obtain random bytes from the OS");
         uuidv7(ms, rand)
     }
 }

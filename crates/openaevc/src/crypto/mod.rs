@@ -5,6 +5,7 @@
 
 use crate::protocol::{err, Digest, ProtocolError, PublicKey, Signature, SignatureEntry};
 use ed25519_dalek::Signer as _;
+use getrandom::{rand_core::UnwrapErr, SysRng};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
@@ -19,9 +20,8 @@ pub fn digest_of<T: Serialize + ?Sized>(v: &T) -> Result<Digest, ProtocolError> 
 
 /// `n` bytes from the operating system's CSPRNG.
 pub fn random_bytes(n: usize) -> Vec<u8> {
-    use rand_core::RngCore;
     let mut out = vec![0u8; n];
-    rand_core::OsRng.fill_bytes(&mut out);
+    getrandom::fill(&mut out).expect("failed to obtain random bytes from the OS");
     out
 }
 
@@ -73,7 +73,7 @@ impl std::fmt::Debug for SigningKey {
 
 impl SigningKey {
     pub fn generate() -> Self {
-        SigningKey(ed25519_dalek::SigningKey::generate(&mut rand_core::OsRng))
+        SigningKey(ed25519_dalek::SigningKey::generate(&mut UnwrapErr(SysRng)))
     }
 
     pub fn from_seed(seed: [u8; 32]) -> Self {
