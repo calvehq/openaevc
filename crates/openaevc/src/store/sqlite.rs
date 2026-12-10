@@ -120,8 +120,19 @@ pub struct SqliteStore {
     root: PathBuf,
     conn: Mutex<Connection>,
     opts: SqliteOptions,
-    _lock: File,
+    _lock: RootLock,
     failpoint: Mutex<Option<Failpoint>>,
+}
+
+// Explicitly unlock on close so a child that has inherited the descriptor but
+// has yet to exec cannot keep the writer lock held. SqliteStore drops its
+// connection before this guard.
+struct RootLock(File);
+
+impl Drop for RootLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
 }
 
 impl std::fmt::Debug for SqliteStore {
@@ -191,6 +202,8 @@ impl SqliteStore {
                 "data root is in use by another runtime process",
             )
         })?;
+
+        let lock = RootLock(lock);
 
         let mut conn = Connection::open(&db_path).map_err(db_err)?;
         let sync = if opts.durability == Durability::Full {
@@ -915,5 +928,25 @@ impl Store for SqliteStore {
             }
         }
         Ok(report)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closing_store_releases_writer_lock_with_duplicate_descriptor() {
+        let root = tempfile::tempdir().unwrap();
+        let store = SqliteStore::open(root.path(), SqliteOptions::create()).unwrap();
+        let duplicate = store._lock.0.try_clone().unwrap();
+
+        let error = SqliteStore::open(root.path(), SqliteOptions::default()).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Conflict);
+
+        drop(store);
+        let reopened = SqliteStore::open(root.path(), SqliteOptions::default());
+        drop(duplicate);
+        assert!(reopened.is_ok(), "{reopened:?}");
     }
 }
