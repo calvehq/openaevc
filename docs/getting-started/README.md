@@ -9,7 +9,7 @@ In about ten minutes you will run the reference daemon, create a Namespace, and 
 
 ## 1. Install the tools
 
-Once 0.1.1 is published, download the binaries for your platform from the [releases page](https://github.com/calvehq/openaevc/releases): `openaevcd` (the daemon), `openaevc-inspect` (decode, digest and verify) and `openaevc-conformance` (the conformance suite).
+Download `openaevcd` (the daemon) and `openaevc-inspect` (decode, digest and verify) for your platform. The release also includes `openaevc-conformance` (the conformance suite). See the [v0.1.1 release downloads](https://github.com/calvehq/openaevc/releases/tag/v0.1.1).
 
 ```sh
 base=https://github.com/calvehq/openaevc/releases/download/v0.1.1
@@ -54,7 +54,7 @@ Every program below does the same thing, from the directory that holds `admin.js
 ### Python
 
 ```sh
-pip install openaevc
+pip install openaevc==0.1.1
 ```
 
 ```python
@@ -88,7 +88,7 @@ print("baseline", baseline, "valid:", valid)
 ### TypeScript (Node ≥ 22.6)
 
 ```sh
-npm i @openaevc/sdk
+npm i @openaevc/sdk@0.1.1
 ```
 
 ```js
