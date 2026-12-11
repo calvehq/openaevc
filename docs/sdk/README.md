@@ -1,7 +1,5 @@
 # SDKs
 
-The versioned 0.1.1 install examples below apply once the release is published.
-
 All SDKs speak the same protocol: they build envelopes, encode them as deterministic CBOR, sign them with Ed25519 under the `request` domain, and send them over the v1 HTTP transport (`spec/transport.md`). They pass the same golden fixtures (`fixtures/canonical/`).
 
 | Language   | Location         | Dependencies              | Transport                         |

@@ -4,7 +4,7 @@ All notable changes are documented here. Protocol, extension-contract and confor
 
 ## [Unreleased]
 
-## [0.1.1] - pending publication
+## [0.1.1] - 2026-12-11
 
 Protocol 0.1.0, extension contract 0.1.0, conformance suite 0.1.0, data root schema 1.
 
@@ -25,6 +25,11 @@ Protocol 0.1.0, extension contract 0.1.0, conformance suite 0.1.0, data root sch
   See the [extension authoring guide](docs/extension-authoring/README.md).
 - Add a getting-started guide and refresh the SDK and extension documentation.
 - Update Rust and TypeScript dependencies and GitHub Actions used by CI.
+
+### Fixed
+
+- Release the SQLite writer lock when the store closes, even if a child process
+  still holds an inherited file descriptor.
 
 ## [0.1.0] - 2026-10-12
 
