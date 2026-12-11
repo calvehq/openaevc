@@ -85,6 +85,43 @@ pub fn validate_semver(v: &str) -> Result<(), ProtocolError> {
     Ok(())
 }
 
+/// First segments under which only the runtime produces facts (AEVC-POL-0007).
+pub const RESERVED_FACT_PREFIXES: &[&str] = &[
+    "verification",
+    "evaluation",
+    "evidence",
+    "candidate",
+    "aevc",
+];
+
+/// The `aevc.` prefix is reserved for runtime-owned names: extension IDs, kinds and facts.
+pub fn is_reserved(name: &str) -> bool {
+    name.split(['.', '/']).next() == Some("aevc")
+}
+
+/// Fact name under a runtime-reserved prefix (AEVC-POL-0007).
+pub fn is_reserved_fact(name: &str) -> bool {
+    name.split(['.', '/'])
+        .next()
+        .is_some_and(|first| RESERVED_FACT_PREFIXES.contains(&first))
+}
+
+/// Segment-aware namespace match (AEVC-POL-0008): `name` equals `ns` or continues it after a
+/// `.` or `/` boundary. Bytewise; `org.examplex` is not inside `org.example`.
+pub fn in_namespace(ns: &str, name: &str) -> bool {
+    name.strip_prefix(ns)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '/']))
+}
+
+/// Owner of a fact among registered extension IDs: the longest segment-boundary match
+/// (AEVC-POL-0008), independent of registration order.
+pub fn fact_owner<'a>(registry: impl IntoIterator<Item = &'a str>, name: &str) -> Option<&'a str> {
+    registry
+        .into_iter()
+        .filter(|ns| in_namespace(ns, name))
+        .max_by_key(|ns| ns.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,5 +170,40 @@ mod tests {
         assert!(validate_semver("1.2.3-rc.1").is_ok());
         assert!(validate_semver("1.2").is_err());
         assert!(validate_semver("01.2.3").is_err());
+    }
+    #[test]
+    fn fact_ownership_is_segment_aware_and_longest_wins() {
+        let reg = ["org.example", "org.example.security", "org.examplex"];
+        assert!(in_namespace("org.example", "org.example"));
+        assert!(in_namespace("org.example", "org.example.a"));
+        assert!(in_namespace("org.example", "org.example/a"));
+        assert!(!in_namespace("org.example", "org.examplex.a"));
+        assert_eq!(
+            fact_owner(reg, "org.example.security.status"),
+            Some("org.example.security")
+        );
+        assert_eq!(
+            fact_owner(reg, "org.example.securityx"),
+            Some("org.example")
+        );
+        assert_eq!(fact_owner(reg, "org.examplex.a"), Some("org.examplex"));
+        assert_eq!(fact_owner(reg, "com.other.a"), None);
+        // Order independent.
+        let rev = ["org.example.security", "org.example"];
+        assert_eq!(
+            fact_owner(rev, "org.example.security.status"),
+            Some("org.example.security")
+        );
+        for r in [
+            "verification.x.status",
+            "evaluation.x.verdict",
+            "evidence.x.count",
+            "candidate.effects.total",
+            "aevc.x",
+        ] {
+            assert!(is_reserved_fact(r), "{r}");
+        }
+        assert!(!is_reserved_fact("verificationx.a"));
+        assert!(is_reserved("aevc.runtime") && !is_reserved("aevcx.a"));
     }
 }

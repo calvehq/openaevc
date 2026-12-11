@@ -361,9 +361,11 @@ fn extension_processes_get_no_runtime_environment() {
     std::env::set_var("OPENAEVC_DATA_ROOT_FOR_TEST", "/should/not/leak");
     let out = run(&ext, "probe", HostLimits::default(), vec![]).unwrap();
     let env: Vec<String> =
-        serde_json::from_value(out["facts"]["fixture.probe.env"].clone()).unwrap();
+        serde_json::from_value(out["facts"]["org.openaevc.conformance.probe.env"].clone()).unwrap();
     assert!(env.iter().all(|k| k == "PATH"), "{env:?}");
-    let cwd = out["facts"]["fixture.probe.cwd"].as_str().unwrap();
+    let cwd = out["facts"]["org.openaevc.conformance.probe.cwd"]
+        .as_str()
+        .unwrap();
     assert_eq!(
         std::fs::canonicalize(cwd).unwrap(),
         std::fs::canonicalize(ext.dir.path()).unwrap()

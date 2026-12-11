@@ -4,6 +4,28 @@ All notable changes are documented here. Protocol, extension-contract and confor
 
 ## [Unreleased]
 
+## [0.1.1] - pending publication
+
+Protocol 0.1.0, extension contract 0.1.0, conformance suite 0.1.0, data root schema 1.
+
+### Security
+
+- Enforce extension ownership of policy facts and reject reserved, foreign,
+  duplicate, and oversized facts. Qualification and promotion reject
+  inadmissible stored facts.
+- Fail closed when authority lookups encounter storage or integrity errors.
+  Storage-backed `AuthorityView` implementations should override the new
+  defaulted `try_*` methods to propagate lookup errors.
+
+### Changed
+
+- Use `verification::normalize_owned` in place of the deprecated
+  `verification::normalize`.
+- Update reference KV policies to use `org.openaevc.reference.kv.*` fact names.
+  See the [extension authoring guide](docs/extension-authoring/README.md).
+- Add a getting-started guide and refresh the SDK and extension documentation.
+- Update Rust and TypeScript dependencies and GitHub Actions used by CI.
+
 ## [0.1.0] - 2026-10-12
 
 Protocol 0.1.0, extension contract 0.1.0, conformance suite 0.1.0, data root schema 1.

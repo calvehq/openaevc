@@ -563,8 +563,16 @@ pub async fn lost(cx: &Ctx) -> CaseResult {
         .start_execution(cx.execution_request(pack, 2, wu, &[]))
         .await
         .c()?;
-    ns.root.heartbeat(&lease).await.c()?;
-    cx.target.advance_past(lease.expires_at).await;
+    // Wait past the lease as renewed by the heartbeat, not the admission-time expiry.
+    let renewed = ns
+        .root
+        .heartbeat(&lease)
+        .await
+        .c()?
+        .result
+        .lease
+        .unwrap_or_else(|| lease.clone());
+    cx.target.advance_past(renewed.expires_at).await;
     // Any command in the Namespace sweeps expired leases.
     ns.root.query(Query::GetNamespace {}).await.c()?;
     let _ = ns

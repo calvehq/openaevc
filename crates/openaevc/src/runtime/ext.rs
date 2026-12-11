@@ -86,7 +86,8 @@ pub(crate) fn by_effect(tx: &Tx<'_>, kind: &str) -> Result<ExtensionRecord> {
 #[derive(Debug, Default)]
 pub(crate) struct Collected {
     pub evidence: Vec<(String, String, Vec<u8>)>,
-    pub facts: Facts,
+    /// `fact.emit` calls in order; duplicates are kept so admission can reject them.
+    pub facts: Vec<(String, FactValue)>,
     pub logs: Vec<Value>,
 }
 
@@ -101,6 +102,10 @@ struct Calls<'a> {
 }
 
 const MAX_EVIDENCE: usize = 16;
+/// Facts one invocation may produce (output plus `fact.emit`).
+pub(crate) const MAX_FACTS: usize = 1024;
+/// Members of one set-valued fact.
+const MAX_FACT_SET: usize = 10_000;
 const MAX_PROCESS_OUTPUT: usize = 1024 * 1024;
 
 impl HostCallHandler for Calls<'_> {
@@ -163,7 +168,10 @@ impl HostCallHandler for Calls<'_> {
                 if !names::is_namespaced(name) {
                     return fail("invalid", "fact names must be namespaced");
                 }
-                self.collected.facts.insert(name.clone(), value.clone());
+                if self.collected.facts.len() >= MAX_FACTS {
+                    return fail("limit", "too many facts");
+                }
+                self.collected.facts.push((name.clone(), value.clone()));
                 Ok(Value::Bool(true))
             }
             HostCall::ConfigResolve { key } => match self.config.and_then(|c| c.get(key)) {
@@ -270,16 +278,72 @@ pub(crate) fn decode<T: serde::de::DeserializeOwned + serde::Serialize>(
     })
 }
 
-/// Namespaced facts are the only extension facts accepted.
-pub(crate) fn merge_facts(into: &mut Facts, from: Facts) -> Result<()> {
-    for (k, v) in from {
-        names::validate_namespaced(&k)?;
-        if let FactValue::Set(s) = &v {
-            if s.len() > 10_000 {
-                return Err(err::invalid("fact set too large"));
-            }
+/// IDs of every extension registered in the Namespace (active or not): the fact-ownership
+/// registry of AEVC-POL-0008.
+pub(crate) fn registered_ids(tx: &Tx<'_>) -> Result<Vec<String>> {
+    Ok(tx
+        .peek_list::<ExtensionRecord>(records::EXTENSION, &records::prefix(&tx.ns))?
+        .into_iter()
+        .map(|(_, r)| r.manifest.id)
+        .collect())
+}
+
+pub(crate) fn fact_refused(producer: &str, why: String) -> ProtocolError {
+    ProtocolError::new(
+        ErrorCode::ExtensionFailed,
+        format!("extension {producer} produced an inadmissible fact: {why}"),
+    )
+    .with_extension_error(crate::protocol::ExtensionErrorInfo {
+        extension_id: producer.to_owned(),
+        code: "fact_refused".into(),
+        message: why,
+    })
+}
+
+/// Admits the facts of one verify/evaluate invocation (AEVC-POL-0007, AEVC-POL-0008). The whole
+/// invocation fails with `EXTENSION_FAILED`, recording nothing, if any fact is malformed, sits
+/// under a runtime-reserved prefix, lies outside the producer's segment-aware namespace or inside
+/// a more specific registered extension's namespace, appears twice, or the output is oversized.
+/// Nothing is ever resolved last-write-wins.
+pub(crate) fn admit_facts(
+    producer: &str,
+    registry: &[String],
+    output: Facts,
+    emitted: Vec<(String, FactValue)>,
+) -> Result<Facts> {
+    let mut facts = Facts::new();
+    for (k, v) in output.into_iter().chain(emitted) {
+        if facts.len() >= MAX_FACTS {
+            return Err(fact_refused(producer, "too many facts".into()));
         }
-        into.insert(k, v);
+        if names::validate_namespaced(&k).is_err() {
+            return Err(fact_refused(
+                producer,
+                format!("{k:?} is not a namespaced name"),
+            ));
+        }
+        if names::is_reserved_fact(&k) {
+            return Err(fact_refused(
+                producer,
+                format!("{k} is under a runtime-reserved prefix"),
+            ));
+        }
+        let owner = names::fact_owner(registry.iter().map(String::as_str), &k);
+        if owner != Some(producer) {
+            return Err(fact_refused(
+                producer,
+                match owner {
+                    Some(o) => format!("{k} belongs to extension {o}"),
+                    None => format!("{k} is outside the extension's namespace {producer}"),
+                },
+            ));
+        }
+        if matches!(&v, FactValue::Set(s) if s.len() > MAX_FACT_SET) {
+            return Err(fact_refused(producer, format!("fact set {k} is too large")));
+        }
+        if facts.insert(k.clone(), v).is_some() {
+            return Err(fact_refused(producer, format!("{k} is produced twice")));
+        }
     }
-    Ok(())
+    Ok(facts)
 }

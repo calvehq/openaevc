@@ -503,7 +503,7 @@ checksum = "aedcfb3409746eddb02b9e19ebda1c3394f759a152e48ee875a0844d1b955484"
 
 [[package]]
 name = "fixture-builder"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "openaevc",
  "serde",
@@ -563,7 +563,7 @@ dependencies = [
 
 [[package]]
 name = "generate-schemas"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "openaevc",
  "schemars",
@@ -572,7 +572,7 @@ dependencies = [
 
 [[package]]
 name = "generate-sdks"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "generate-schemas",
  "openaevc",
@@ -913,7 +913,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "openaevc"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "axum",
  "base64",
@@ -941,7 +941,7 @@ dependencies = [
 
 [[package]]
 name = "openaevc-conformance"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "axum",
  "openaevc",
@@ -955,7 +955,7 @@ dependencies = [
 
 [[package]]
 name = "openaevc-conformance-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "openaevc",
@@ -966,7 +966,7 @@ dependencies = [
 
 [[package]]
 name = "openaevc-examples"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "openaevc",
  "openaevc-sdk",
@@ -979,7 +979,7 @@ dependencies = [
 
 [[package]]
 name = "openaevc-ext-conformance-fixtures"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "openaevc",
  "serde",
@@ -988,7 +988,7 @@ dependencies = [
 
 [[package]]
 name = "openaevc-ext-reference-kv"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "openaevc",
  "serde",
@@ -997,7 +997,7 @@ dependencies = [
 
 [[package]]
 name = "openaevc-ext-reference-null"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "openaevc",
  "serde",
@@ -1006,7 +1006,7 @@ dependencies = [
 
 [[package]]
 name = "openaevc-inspect"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "openaevc",
@@ -1018,7 +1018,7 @@ dependencies = [
 
 [[package]]
 name = "openaevc-sdk"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "openaevc",
  "openaevc-testkit",
@@ -1029,7 +1029,7 @@ dependencies = [
 
 [[package]]
 name = "openaevc-testkit"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "openaevc",
  "rcgen",
@@ -1043,7 +1043,7 @@ dependencies = [
 
 [[package]]
 name = "openaevcd"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "openaevc",

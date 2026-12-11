@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::core::names;
 use crate::protocol::{Digest, ErrorCode, FactValue, Facts, ProtocolError};
 use serde::{Deserialize, Serialize};
 
@@ -70,9 +71,62 @@ pub fn latest_per_kind<'a>(list: &'a [ResultRef], s: &Subject) -> Vec<&'a Result
     best.into_values().collect()
 }
 
-/// Normalized policy facts for the subject.
-pub fn normalize(results: &PackResults, s: &Subject) -> Facts {
-    let mut f = Facts::new();
+/// Normalized policy facts plus the extension facts that were refused while assembling them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Normalized {
+    pub facts: Facts,
+    /// `FACT_NAMESPACE_OWNER: <name>` / `FACT_COLLISION: <name>`; never silently resolved.
+    pub problems: Vec<String>,
+}
+
+/// Normalized policy facts for the subject (0.1.1 security fix).
+///
+/// Extension facts of the latest bound result per kind are attributed to the result's producer
+/// (`producers`: result digest -> extension ID) and checked against `registry` (the Namespace's
+/// registered extension IDs): a fact must not be runtime-reserved and its longest
+/// segment-boundary owner must be its producer. A fact produced by two results is a collision.
+/// Refused facts are dropped and reported, never resolved last-write-wins. Runtime facts are
+/// inserted last and cannot be displaced.
+pub fn normalize_owned(
+    results: &PackResults,
+    s: &Subject,
+    registry: &[String],
+    producers: &BTreeMap<Digest, String>,
+) -> Normalized {
+    let mut out = Normalized::default();
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    let mut collided = std::collections::BTreeSet::new();
+    let produced = latest_per_kind(&results.verifications, s)
+        .into_iter()
+        .chain(latest_per_kind(&results.evaluations, s));
+    for (i, r) in produced.enumerate() {
+        let producer = producers.get(&r.digest).map(String::as_str);
+        for (k, v) in &r.facts {
+            let owner = names::fact_owner(registry.iter().map(String::as_str), k);
+            if names::is_reserved_fact(k) || producer.is_none() || owner != producer {
+                out.problems.push(format!("FACT_NAMESPACE_OWNER: {k}"));
+                continue;
+            }
+            match seen.get(k) {
+                Some(&j) if j != i => {
+                    collided.insert(k.clone());
+                }
+                _ => {
+                    seen.insert(k.clone(), i);
+                    out.facts.insert(k.clone(), v.clone());
+                }
+            }
+        }
+    }
+    for k in collided {
+        out.facts.remove(&k);
+        out.problems.push(format!("FACT_COLLISION: {k}"));
+    }
+    insert_runtime_facts(&mut out.facts, results, s);
+    out
+}
+
+fn insert_runtime_facts(f: &mut Facts, results: &PackResults, s: &Subject) {
     let mut counts: BTreeMap<&str, i64> = BTreeMap::new();
     for e in results.evidence.iter().filter(|e| bound(e, s)) {
         *counts.entry(e.kind.as_str()).or_default() += 1;
@@ -81,19 +135,53 @@ pub fn normalize(results: &PackResults, s: &Subject) -> Facts {
         f.insert(crate::policy::evidence_fact(k), FactValue::Int(n));
     }
     for v in latest_per_kind(&results.verifications, s) {
-        f.extend(v.facts.clone());
         f.insert(
             crate::policy::verification_fact(&v.kind),
             FactValue::Text(v.outcome.clone()),
         );
     }
     for v in latest_per_kind(&results.evaluations, s) {
-        f.extend(v.facts.clone());
         f.insert(
             crate::policy::evaluation_fact(&v.kind),
             FactValue::Text(v.outcome.clone()),
         );
     }
+}
+
+/// Normalized policy facts for the subject, without producer attribution.
+///
+/// Kept for API compatibility. Since 0.1.1 it never lets an extension fact displace a runtime
+/// fact (reserved prefixes are dropped, runtime facts are inserted last) and drops facts that two
+/// results produce; it cannot check producer ownership, so the runtime uses
+/// [`normalize_owned`].
+#[deprecated(
+    since = "0.1.1",
+    note = "use normalize_owned, which checks fact ownership"
+)]
+pub fn normalize(results: &PackResults, s: &Subject) -> Facts {
+    let mut f = Facts::new();
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    let mut collided = std::collections::BTreeSet::new();
+    let produced = latest_per_kind(&results.verifications, s)
+        .into_iter()
+        .chain(latest_per_kind(&results.evaluations, s));
+    for (i, r) in produced.enumerate() {
+        for (k, v) in r.facts.iter().filter(|(k, _)| !names::is_reserved_fact(k)) {
+            match seen.get(k) {
+                Some(&j) if j != i => {
+                    collided.insert(k.clone());
+                }
+                _ => {
+                    seen.insert(k.clone(), i);
+                    f.insert(k.clone(), v.clone());
+                }
+            }
+        }
+    }
+    for k in collided {
+        f.remove(&k);
+    }
+    insert_runtime_facts(&mut f, results, s);
     f
 }
 
@@ -166,7 +254,11 @@ mod tests {
             candidate: d(1),
         };
         let mut later = r("kv.expect", 2, 1, 5, "PASS");
-        later.facts.insert("kv.count".into(), FactValue::Int(3));
+        later
+            .facts
+            .insert("org.example.kv.count".into(), FactValue::Int(3));
+        let producers: BTreeMap<Digest, String> =
+            [(later.digest, "org.example.kv".to_string())].into();
         let results = PackResults {
             evidence: vec![
                 r("kv.snapshot", 2, 1, 1, ""),
@@ -182,7 +274,9 @@ mod tests {
             evaluations: vec![r("kv.size", 2, 1, 4, "ALLOW")],
             decisions: vec![],
         };
-        let f = normalize(&results, &s);
+        let n = normalize_owned(&results, &s, &["org.example.kv".into()], &producers);
+        assert!(n.problems.is_empty(), "{:?}", n.problems);
+        let f = n.facts;
         assert_eq!(
             f[&crate::policy::verification_fact("kv.expect")],
             FactValue::Text("PASS".into())
@@ -199,9 +293,65 @@ mod tests {
             f[&crate::policy::evidence_fact("kv.snapshot")],
             FactValue::Int(2)
         );
-        assert_eq!(f["kv.count"], FactValue::Int(3));
+        assert_eq!(f["org.example.kv.count"], FactValue::Int(3));
         let used = inputs(&results, &s);
         assert_eq!(used.verifications.len(), 1);
         assert_eq!(used.evidence.len(), 2);
+    }
+
+    /// 0.1.1 security fix: stored facts that are reserved, misattributed or produced twice are
+    /// dropped and reported; runtime facts always win.
+    #[test]
+    fn normalization_refuses_forged_and_colliding_facts() {
+        let s = Subject {
+            generation: 1,
+            candidate: d(1),
+        };
+        let reg: Vec<String> = vec!["org.a".into(), "org.a.sec".into(), "org.b".into()];
+        let mut a = r("org.a.check", 1, 1, 1, "FAIL");
+        for k in [
+            "verification.org.b.check.status",
+            "evidence.x.count",
+            "org.a.sec.status",
+            "org.a.shared",
+        ] {
+            a.facts.insert(k.into(), FactValue::Text("PASS".into()));
+        }
+        let mut a2 = r("org.a.other", 1, 1, 2, "PASS");
+        a2.facts.insert("org.a.shared".into(), FactValue::Int(1));
+        let b = r("org.b.check", 1, 1, 3, "FAIL");
+        let mut legacy = r("org.c.check", 1, 1, 4, "PASS");
+        legacy.facts.insert("org.c.x".into(), FactValue::Int(1));
+        let producers: BTreeMap<Digest, String> = [
+            (a.digest, "org.a".to_string()),
+            (a2.digest, "org.a".to_string()),
+            (b.digest, "org.b".to_string()),
+        ]
+        .into();
+        let results = PackResults {
+            evidence: vec![],
+            verifications: vec![a, a2, b, legacy],
+            evaluations: vec![],
+            decisions: vec![],
+        };
+        let n = normalize_owned(&results, &s, &reg, &producers);
+        let f = &n.facts;
+        assert_eq!(
+            f["verification.org.b.check.status"],
+            FactValue::Text("FAIL".into())
+        );
+        assert!(!f.contains_key("evidence.x.count"));
+        assert!(!f.contains_key("org.a.sec.status"));
+        assert!(!f.contains_key("org.a.shared"));
+        assert!(!f.contains_key("org.c.x"));
+        assert_eq!(n.problems.len(), 5, "{:?}", n.problems);
+        #[allow(deprecated)]
+        let legacy_f = normalize(&results, &s);
+        assert_eq!(
+            legacy_f["verification.org.b.check.status"],
+            FactValue::Text("FAIL".into())
+        );
+        assert!(!legacy_f.contains_key("evidence.x.count"));
+        assert!(!legacy_f.contains_key("org.a.shared"));
     }
 }

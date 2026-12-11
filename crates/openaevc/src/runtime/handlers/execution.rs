@@ -186,7 +186,9 @@ pub(crate) fn start(tx: &mut Tx<'_>, ctx: &Ctx, req: ExecutionRequest) -> Result
                     extensions.push(rec);
                 }
             }
-            Err(_) => unregistered.push(k.clone()),
+            Err(e) if e.code == ErrorCode::NotFound => unregistered.push(k.clone()),
+            // A registry lookup failure is not "unregistered".
+            Err(e) => return Err(e),
         }
     }
     let active = tx

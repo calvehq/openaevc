@@ -1,13 +1,15 @@
 # openaevc-sdk (Rust)
 
+The versioned 0.1.1 install examples below apply once the release is published.
+
 Client SDK for OpenAEVC protocol 0.1.0: one API over the embedded runtime (`EmbeddedClient`) and the `openaevcd` daemon (`RemoteClient`). Both sign every request with the session's key and go through the same admission path; linking the runtime in-process confers no extra authority.
 
 Not on crates.io yet; depend on it, and on `openaevc`, from the same release tag so both use one copy of the protocol types:
 
 ```toml
 [dependencies]
-openaevc = { git = "https://github.com/calvehq/openaevc", tag = "v0.1.0", features = ["full"] }
-openaevc-sdk = { git = "https://github.com/calvehq/openaevc", tag = "v0.1.0" }
+openaevc = { git = "https://github.com/calvehq/openaevc", tag = "v0.1.1", features = ["full"] }
+openaevc-sdk = { git = "https://github.com/calvehq/openaevc", tag = "v0.1.1" }
 ```
 
 ```rust

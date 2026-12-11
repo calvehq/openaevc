@@ -263,7 +263,7 @@ pub async fn environment(cx: &Ctx) -> CaseResult {
         .c()?
         .body()
         .c()?;
-    let env = match v.facts.get("fixture.probe.env") {
+    let env = match v.facts.get("org.openaevc.conformance.probe.env") {
         Some(FactValue::Set(s)) => s.clone(),
         other => return Err(format!("probe reported no environment: {other:?}")),
     };
@@ -271,7 +271,7 @@ pub async fn environment(cx: &Ctx) -> CaseResult {
         env.iter().all(|k| k == "PATH"),
         format!("extension saw environment variables {env:?}"),
     )?;
-    let cwd = match v.facts.get("fixture.probe.cwd") {
+    let cwd = match v.facts.get("org.openaevc.conformance.probe.cwd") {
         Some(FactValue::Text(s)) => s.clone(),
         _ => return Err("probe reported no cwd".into()),
     };

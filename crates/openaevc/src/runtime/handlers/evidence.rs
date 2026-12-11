@@ -278,9 +278,12 @@ pub(crate) fn run_verification(
         &cand.effects,
     )?;
     let out: VerifyOutput = ext::decode(&rec, out)?;
-    let mut facts = Facts::new();
-    ext::merge_facts(&mut facts, out.facts)?;
-    ext::merge_facts(&mut facts, collected.facts)?;
+    let facts = ext::admit_facts(
+        &rec.manifest.id,
+        &ext::registered_ids(tx)?,
+        out.facts,
+        collected.facts,
+    )?;
     let mut res = results(tx, pack)?;
     let mut evidence_refs = evidence;
     for (kind, media_type, data) in collected.evidence {
@@ -402,7 +405,7 @@ pub(crate) fn run_evaluation(
     let op = Operation::Evaluate {
         kind: evaluator.clone(),
         config: config.clone(),
-        facts: verification::normalize(&res, &s),
+        facts: normalized(tx, &res, &s)?.facts,
         effects: cand.effects.clone(),
     };
     let (out, collected, ext_ref) = ext::invoke(
@@ -415,9 +418,12 @@ pub(crate) fn run_evaluation(
     )?;
     let out: EvaluateOutput = ext::decode(&rec, out)?;
     names::validate_keys(&out.metrics)?;
-    let mut facts = Facts::new();
-    ext::merge_facts(&mut facts, out.facts)?;
-    ext::merge_facts(&mut facts, collected.facts)?;
+    let facts = ext::admit_facts(
+        &rec.manifest.id,
+        &ext::registered_ids(tx)?,
+        out.facts,
+        collected.facts,
+    )?;
     let result = EvaluationResult {
         id: tx.rt.ids.next(),
         pack,
@@ -474,6 +480,38 @@ pub(crate) fn run_evaluation(
     })
 }
 
+/// Normalized facts for the subject against the current extension registry; each result's
+/// producer is read from its immutable result object.
+pub(crate) fn normalized(
+    tx: &Tx<'_>,
+    res: &PackResults,
+    s: &Subject,
+) -> Result<verification::Normalized> {
+    let mut producers = std::collections::BTreeMap::new();
+    for r in res.verifications.iter().chain(&res.evaluations) {
+        if r.facts.is_empty() || !verification::bound(r, s) {
+            continue;
+        }
+        let o = tx
+            .load_object(&r.digest)?
+            .ok_or_else(|| err::integrity(format!("result {} is missing", r.digest)))?;
+        let ext = match o.kind() {
+            ObjectKind::VerificationResult => o.body::<VerificationResult>()?.extension,
+            ObjectKind::EvaluationResult => o.body::<EvaluationResult>()?.extension,
+            _ => None,
+        };
+        if let Some(x) = ext {
+            producers.insert(r.digest, x.id);
+        }
+    }
+    Ok(verification::normalize_owned(
+        res,
+        s,
+        &ext::registered_ids(tx)?,
+        &producers,
+    ))
+}
+
 /// Policies gating a pack: Namespace mandatory policies first, then the pack's own.
 pub(crate) fn gate_policies(
     tx: &mut Tx<'_>,
@@ -500,7 +538,19 @@ pub(crate) fn decide(
     res: &mut PackResults,
 ) -> Result<(Digest, DecisionOutcome)> {
     let policies = gate_policies(tx, p)?;
-    let facts = verification::normalize(res, s);
+    let n = normalized(tx, res, s)?;
+    if !n.problems.is_empty() {
+        // Deterministic and fail-closed: never decide over misattributed or colliding facts.
+        return Err(ProtocolError::new(
+            ErrorCode::EvidenceInvalid,
+            format!(
+                "qualification facts are inadmissible: {}",
+                n.problems.join(", ")
+            ),
+        )
+        .with_object(p.id));
+    }
+    let facts = n.facts;
     let refs: Vec<(Digest, &PolicyDocument)> = policies.iter().map(|(d, doc)| (*d, doc)).collect();
     let (outcome, rules) = crate::policy::evaluate(&refs, &facts);
     let decision = PolicyDecision {

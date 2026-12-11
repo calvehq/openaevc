@@ -100,6 +100,7 @@ pub(crate) fn run_validators(
         }
     }
     let active = ext::active_extensions(tx)?;
+    let registry = ext::registered_ids(tx)?;
     let mut compose_members: Option<Vec<ComposeMember>> = None;
     for id in used.keys() {
         let Some(rec) = active.iter().find(|r| &r.manifest.id == id) else {
@@ -128,8 +129,15 @@ pub(crate) fn run_validators(
             };
             let (out, collected, _) = ext::invoke(tx, rec, op, None, &[], &[])?;
             let out: ComposeOutput = ext::decode(rec, out)?;
-            ext::merge_facts(&mut v.facts, out.facts)?;
-            ext::merge_facts(&mut v.facts, collected.facts)?;
+            let facts = ext::admit_facts(&rec.manifest.id, &registry, out.facts, collected.facts)?;
+            for (k, val) in facts {
+                if v.facts.insert(k.clone(), val).is_some() {
+                    return Err(ext::fact_refused(
+                        &rec.manifest.id,
+                        format!("{k} is produced twice"),
+                    ));
+                }
+            }
             v.validators.insert(
                 validator.clone(),
                 if out.valid { "passed" } else { "failed" }.into(),

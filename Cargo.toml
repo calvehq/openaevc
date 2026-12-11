@@ -18,7 +18,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 rust-version = "1.89"
 license = "Apache-2.0"
@@ -40,7 +40,7 @@ result_large_err = "allow"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 thiserror = "2"
-openaevc = { path = "crates/openaevc", version = "0.1.0" }
+openaevc = { path = "crates/openaevc", version = "0.1.1" }
 openaevc-sdk = { path = "sdk/rust" }
 openaevc-conformance = { path = "crates/openaevc-conformance" }
 openaevc-testkit = { path = "crates/openaevc-testkit" }

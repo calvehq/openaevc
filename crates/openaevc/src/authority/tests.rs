@@ -15,6 +15,7 @@ struct World {
     keys: HashMap<PrincipalId, SigningKey>,
     grants: HashMap<Digest, SignedGrant>,
     revoked: HashSet<GrantId>,
+    grant_read_error: Option<ErrorCode>,
 }
 
 impl AuthorityView for World {
@@ -40,6 +41,16 @@ impl AuthorityView for World {
         v.sort_by_key(|(d, _)| *d);
         v
     }
+    fn try_grants_for_subject(
+        &self,
+        subject: &PrincipalId,
+    ) -> Result<Vec<(Digest, SignedGrant)>, ProtocolError> {
+        match self.grant_read_error {
+            Some(code) => Err(ProtocolError::new(code, "authority store unavailable")),
+            None => Ok(self.grants_for_subject(subject)),
+        }
+    }
+
     fn is_revoked(&self, id: &GrantId) -> bool {
         self.revoked.contains(id)
     }
@@ -61,6 +72,7 @@ impl World {
             keys: HashMap::new(),
             grants: HashMap::new(),
             revoked: HashSet::new(),
+            grant_read_error: None,
         };
         let root = w.key_principal();
         w.roots.push(root);
@@ -573,4 +585,14 @@ fn scope_authorization_requires_covering_selectors() {
             .unwrap()
             .root
     );
+}
+
+#[test]
+fn authority_propagates_grant_read_errors() {
+    let mut world = World::new();
+    let caller = world.key_principal();
+    world.grant_read_error = Some(ErrorCode::Internal);
+
+    let error = world.authz(caller, "pack.read").unwrap_err();
+    assert_eq!(error.code, ErrorCode::Internal);
 }

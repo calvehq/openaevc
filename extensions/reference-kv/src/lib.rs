@@ -121,8 +121,8 @@ pub fn outcome(e: &EffectProposal, prior: &[AppliedEffect]) -> Value {
 pub fn facts(effects: &[AppliedEffect]) -> Facts {
     let keys: BTreeSet<String> = terminal(effects).into_keys().collect();
     let mut f = Facts::new();
-    f.insert("kv.count".into(), FactValue::Int(effects.len() as i64));
-    f.insert("kv.keys".into(), FactValue::Set(keys));
+    f.insert(format!("{ID}.count"), FactValue::Int(effects.len() as i64));
+    f.insert(format!("{ID}.keys"), FactValue::Set(keys));
     f
 }
 
@@ -232,7 +232,10 @@ pub fn compose(members: &[ComposeMember], edges: &[CompositionEdge]) -> ComposeO
         }
     }
     let mut f = Facts::new();
-    f.insert("kv.members".into(), FactValue::Int(members.len() as i64));
+    f.insert(
+        format!("{ID}.members"),
+        FactValue::Int(members.len() as i64),
+    );
     ComposeOutput {
         valid: conflicts.is_empty(),
         conflicts,

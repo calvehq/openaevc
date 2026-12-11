@@ -663,7 +663,7 @@ impl Runtime {
 fn view_principal(view: &NsView<'_, '_>, id: PrincipalId) -> Result<Principal> {
     use crate::authority::AuthorityView;
     let p = view
-        .principal(&id)
+        .try_principal(&id)?
         .ok_or_else(|| err::unauthorized(format!("unknown principal {id}")))?;
     if p.kind == PrincipalKind::Actor {
         return Err(err::unauthorized("actors cannot authenticate directly"));

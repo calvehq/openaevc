@@ -425,26 +425,33 @@ fn built_extensions() -> &'static Path {
     })
 }
 
+/// Installs a built binary under a new name. A hard link avoids rewriting ~30 MB per binary per
+/// test: copying every fixture for every test saturated disk I/O under parallel tests and made
+/// extension handshakes miss their deadline. Tests that modify a binary copy it first.
+fn link_or_copy(from: &Path, to: &Path) {
+    if std::fs::hard_link(from, to).is_err() {
+        std::fs::copy(from, to).expect("copy extension");
+    }
+}
+
 impl Extensions {
-    /// Copies `openaevc-ext-reference-kv`, `openaevc-ext-reference-null` and every
+    /// Installs `openaevc-ext-reference-kv`, `openaevc-ext-reference-null` and every
     /// `conformance-fixture-<mode>` into a fresh directory.
     pub fn install() -> Self {
         let target = built_extensions();
         let dir = tempfile::tempdir().expect("tempdir");
         let exe = std::env::consts::EXE_SUFFIX;
         for name in ["openaevc-ext-reference-kv", "openaevc-ext-reference-null"] {
-            std::fs::copy(
-                target.join(format!("{name}{exe}")),
-                dir.path().join(format!("{name}{exe}")),
-            )
-            .expect("copy extension");
+            link_or_copy(
+                &target.join(format!("{name}{exe}")),
+                &dir.path().join(format!("{name}{exe}")),
+            );
         }
         for mode in FIXTURE_MODES {
-            std::fs::copy(
-                target.join(format!("openaevc-ext-conformance-fixtures{exe}")),
-                dir.path().join(format!("conformance-fixture-{mode}{exe}")),
-            )
-            .expect("copy fixture");
+            link_or_copy(
+                &target.join(format!("openaevc-ext-conformance-fixtures{exe}")),
+                &dir.path().join(format!("conformance-fixture-{mode}{exe}")),
+            );
         }
         Extensions { dir }
     }

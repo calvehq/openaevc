@@ -32,6 +32,34 @@ pub trait AuthorityView {
     fn grant(&self, digest: &Digest) -> Option<SignedGrant>;
     fn grants_for_subject(&self, subject: &PrincipalId) -> Vec<(Digest, SignedGrant)>;
     fn is_revoked(&self, id: &GrantId) -> bool;
+
+    // Fallible lookups (0.1.1, security fix): a storage or integrity failure is an `Err`, never
+    // an absent principal, an unknown grant, no grants or "not revoked". Authorization uses only
+    // these. The defaults wrap the infallible methods, so existing implementations keep compiling;
+    // implementations backed by fallible storage MUST override them.
+    fn try_principal(&self, id: &PrincipalId) -> Result<Option<Principal>, ProtocolError> {
+        Ok(self.principal(id))
+    }
+    fn try_grant(&self, digest: &Digest) -> Result<Option<SignedGrant>, ProtocolError> {
+        Ok(self.grant(digest))
+    }
+    fn try_grants_for_subject(
+        &self,
+        subject: &PrincipalId,
+    ) -> Result<Vec<(Digest, SignedGrant)>, ProtocolError> {
+        Ok(self.grants_for_subject(subject))
+    }
+    fn try_is_revoked(&self, id: &GrantId) -> Result<bool, ProtocolError> {
+        Ok(self.is_revoked(id))
+    }
+}
+
+/// Storage and integrity failures are never authority answers: they abort the decision.
+fn is_lookup_failure(e: &ProtocolError) -> bool {
+    matches!(
+        e.code,
+        ErrorCode::Internal | ErrorCode::StorageIntegrityError | ErrorCode::RecoveryRequired
+    )
 }
 
 /// One authorization question.
@@ -61,7 +89,7 @@ pub fn sign_grant(body: GrantBody, issuer: &dyn Signer) -> Result<SignedGrant, P
 }
 
 fn verify_signature(view: &dyn AuthorityView, g: &SignedGrant) -> Result<(), ProtocolError> {
-    let issuer = view.principal(&g.body.issuer).ok_or_else(|| {
+    let issuer = view.try_principal(&g.body.issuer)?.ok_or_else(|| {
         err::unauthorized(format!(
             "grant issuer {} is not a registered principal",
             g.body.issuer
@@ -205,7 +233,7 @@ pub fn validate_grant(
             ))
             .with_object(g.id));
         }
-        if view.is_revoked(&g.id) {
+        if view.try_is_revoked(&g.id)? {
             return Err(ProtocolError::new(
                 ErrorCode::CapabilityRevoked,
                 format!("grant {} is revoked", g.id),
@@ -235,7 +263,7 @@ pub fn validate_grant(
             .with_object(g.id));
         };
         let parent = view
-            .grant(&parent_digest)
+            .try_grant(&parent_digest)?
             .ok_or_else(|| err::forbidden(format!("parent grant {parent_digest} is unknown")))?;
         if parent.body.subject != g.issuer {
             return Err(err::forbidden(format!(
@@ -265,7 +293,7 @@ pub fn authorize(
         });
     }
     let mut blocked: Option<ProtocolError> = None;
-    for (digest, g) in view.grants_for_subject(&req.principal) {
+    for (digest, g) in view.try_grants_for_subject(&req.principal)? {
         if !grant_allows(&g.body, req.action, req.resource) {
             continue;
         }
@@ -278,6 +306,7 @@ pub fn authorize(
                     grants,
                 });
             }
+            Err(e) if is_lookup_failure(&e) => return Err(e),
             Err(e) => {
                 // Prefer reporting revocation/expiry over generic denial.
                 let rank = |c: ErrorCode| match c {
@@ -324,7 +353,7 @@ pub fn authorize_scope(
         });
     }
     let mut blocked: Option<ProtocolError> = None;
-    for (digest, g) in view.grants_for_subject(&principal) {
+    for (digest, g) in view.try_grants_for_subject(&principal)? {
         let covers = g.body.actions.iter().any(|a| action_matches(a, action))
             && (g.body.resources.is_empty()
                 || g.body.resources.iter().any(|s| selector_covers(s, scope)));
@@ -340,6 +369,7 @@ pub fn authorize_scope(
                     grants,
                 });
             }
+            Err(e) if is_lookup_failure(&e) => return Err(e),
             Err(e) => blocked = Some(e),
         }
     }
@@ -373,7 +403,7 @@ pub fn resolve_caller(
     act_as: Option<PrincipalId>,
 ) -> Result<Principal, ProtocolError> {
     let p = view
-        .principal(&caller)
+        .try_principal(&caller)?
         .ok_or_else(|| err::unauthorized(format!("unknown principal {caller}")))?;
     if p.kind == PrincipalKind::Actor || p.public_key.is_none() {
         return Err(err::unauthorized(
@@ -382,7 +412,7 @@ pub fn resolve_caller(
     }
     let Some(actor_id) = act_as else { return Ok(p) };
     let actor = view
-        .principal(&actor_id)
+        .try_principal(&actor_id)?
         .ok_or_else(|| err::forbidden(format!("unknown actor {actor_id}")))?;
     if actor.kind != PrincipalKind::Actor || actor.linked_to != Some(caller) {
         return Err(err::forbidden(format!(

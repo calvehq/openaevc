@@ -70,7 +70,15 @@ async fn remote_recovery(cx: &Ctx, l: Arc<dyn Lifecycle>) -> CaseResult {
         .start_execution(cx.execution_request(pack, 2, wu, &[]))
         .await
         .c()?;
-    ns.root.heartbeat(&lease).await.c()?;
+    // The heartbeat renews the lease: wait past the renewed expiry, not the admission-time one.
+    let renewed = ns
+        .root
+        .heartbeat(&lease)
+        .await
+        .c()?
+        .result
+        .lease
+        .unwrap_or_else(|| lease.clone());
     let before = cx.events(&ns.root).await?;
     let promoted_bytes = ns.root.get_object(promoted).await.c()?;
 
@@ -78,7 +86,7 @@ async fn remote_recovery(cx: &Ctx, l: Arc<dyn Lifecycle>) -> CaseResult {
     lifecycle_op(&l, |l| l.stop()).await?;
     let stray = l.data_root().join("tmp").join("conformance-stray");
     std::fs::write(&stray, b"partial").map_err(|e| e.to_string())?;
-    let wait = cx.target.now().millis_until(lease.expires_at).max(0) as u64 + 1_000;
+    let wait = cx.target.now().millis_until(renewed.expires_at).max(0) as u64 + 1_000;
     tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
 
     // 3. Restart on the same data root.

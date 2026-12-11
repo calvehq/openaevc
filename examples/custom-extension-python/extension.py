@@ -52,7 +52,7 @@ class Tally(Extension):
         if kind == "verify" and op["kind"] == "tally.contains":
             want = op.get("config", {}).get("item")
             items = [e["payload"]["item"] for e in op["effects"] if e["kind"] == "tally.add"]
-            return {"status": "PASS" if want in items else "FAIL", "facts": {"tally.count": len(items)}}
+            return {"status": "PASS" if want in items else "FAIL", "facts": {ID + ".count": len(items)}}
         raise ExtensionError("unsupported", kind)
 
 
