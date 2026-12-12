@@ -22,11 +22,9 @@
 
 ## Install
 
-The versioned 0.1.1 install examples below apply once the release is published.
-
 | What | How |
 | --- | --- |
-| Daemon and tools (`openaevcd`, `openaevc-inspect`, `openaevc-conformance`) | signed binaries on [GitHub Releases](https://github.com/calvehq/openaevc/releases) |
+| Daemon and tools (`openaevcd`, `openaevc-inspect`, `openaevc-conformance`) | signed binaries on the [v0.1.1 release page](https://github.com/calvehq/openaevc/releases/tag/v0.1.1) |
 | Python SDK | `pip install openaevc` |
 | TypeScript SDK | `npm i @openaevc/sdk` |
 | Go SDK | `go get github.com/calvehq/openaevc/sdk/go@v0.1.1` |

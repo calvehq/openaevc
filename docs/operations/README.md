@@ -55,6 +55,11 @@ On startup the runtime verifies the schema version, the committed objects and ev
 
 ## Upgrades
 
+Upgrading from v0.1.0 to v0.1.1 requires no data-root migration because both releases use schema 1.
+Use the extension's registered ID followed by a dot as the prefix for its fact keys, and update policies that refer to the old keys.
+Re-register rebuilt extensions with their new artifact digests. If qualification or promotion rejects older facts, rerun verification with the updated extension.
+See the [extension authoring guide](../extension-authoring/README.md#2-handle-operations).
+
 Data-root migrations are forward-only. A newer release refuses an older schema until started with `openaevcd run --migrate` (or `storage.auto_migrate = true`); an older release refuses a newer schema. See `COMPATIBILITY.md`.
 
 ## Garbage collection

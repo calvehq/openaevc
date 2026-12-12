@@ -36,6 +36,11 @@ Protocol 0.1.0, extension contract 0.1.0, conformance suite 0.1.0, data root sch
 - Add a getting-started guide and refresh the SDK and extension documentation.
 - Update Rust and TypeScript dependencies and GitHub Actions used by CI.
 
+### Fixed
+
+- Release the SQLite writer lock when the store closes, even if a child process
+  still holds an inherited file descriptor.
+
 ## [0.1.0] - 2026-10-12
 
 Protocol 0.1.0, extension contract 0.1.0, conformance suite 0.1.0, data root schema 1.
