@@ -1,8 +1,12 @@
 //! Phase 10: promotion, immutable accepted objects; Scenarios A, E, I.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
+use openaevc::core::FixedClock;
 use openaevc::protocol::*;
+use openaevc::store::{AggregatePut, MemoryStore, Store, WriteBatch};
+use openaevc::verification::PackResults;
 use openaevc_testkit::*;
 use serde_json::{json, Value};
 
@@ -138,6 +142,79 @@ fn scenario_a_minimal_trusted_change() {
         .events(&root, ns)
         .iter()
         .any(|e| e["kind"] == "changepack.promoted"));
+}
+
+#[test]
+fn stored_result_limit_refusal_preserves_accepted_history() {
+    let ext = Extensions::install();
+    let store = Arc::new(MemoryStore::new());
+    let h = Harness::build(store.clone(), FixedClock::new(EPOCH_2025), |config| {
+        config.extension_dirs = vec![ext.dir.path().to_path_buf()];
+    });
+    let root = Identity::generate();
+    let ns = h.create_namespace(&root);
+    h.setup_kv(&root, ns, &ext);
+    let (_, earlier) = h.promote_new(&root, ns, vec![]);
+    let earlier_object = object(&h, &root, ns, earlier);
+
+    let pack = h.create_pack(&root, ns);
+    h.seal(&root, ns, pack);
+    let config = json!({"max_keys": 3});
+    let receipt = h
+        .evaluate(&root, ns, pack, "kv.size", config.clone())
+        .unwrap();
+    let evaluation = receipt.result.digest.unwrap();
+    let evaluation_object = object(&h, &root, ns, evaluation);
+    h.qualify(&root, ns, pack);
+    let before = h.pack(&root, ns, pack);
+    assert_eq!(before.state, PackState::Qualified);
+
+    // Exercise the oversized stored-result boundary in a disposable in-memory projection.
+    let key = format!("{ns}/{pack}");
+    let record = store.get_aggregate("pack_results", &key).unwrap().unwrap();
+    let mut results: PackResults = record.decode().unwrap();
+    results.evaluations[0].facts = (0..1025)
+        .map(|i| (format!("{KV}.fixture{i}"), FactValue::Bool(true)))
+        .collect();
+    store
+        .commit(WriteBatch {
+            aggregates: vec![AggregatePut {
+                kind: "pack_results".into(),
+                key: key.clone(),
+                expected_version: record.version,
+                body: serde_json::to_value(results).unwrap(),
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+
+    let stored_results = store.get_aggregate("pack_results", &key).unwrap();
+    let c = h.client(&root, ns);
+    for command in [
+        Command::RefreshQualification {
+            pack,
+            generation: before.generation,
+        },
+        Command::PromoteChangePack {
+            pack,
+            generation: before.generation,
+        },
+    ] {
+        let error = c.cmd(command).unwrap_err();
+        assert_eq!(error.code, ErrorCode::EvidenceInvalid);
+        assert!(error.message.contains("FACT_LIMIT_EXCEEDED"));
+        assert_eq!(h.pack(&root, ns, pack), before);
+        assert_eq!(
+            store.get_aggregate("pack_results", &key).unwrap(),
+            stored_results
+        );
+    }
+
+    h.evaluate(&root, ns, pack, "kv.size", config).unwrap();
+    h.qualify(&root, ns, pack);
+    assert!(h.promote(&root, ns, pack).is_ok());
+    assert_eq!(object(&h, &root, ns, earlier), earlier_object);
+    assert_eq!(object(&h, &root, ns, evaluation), evaluation_object);
 }
 
 #[test]

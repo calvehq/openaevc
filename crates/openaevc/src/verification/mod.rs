@@ -6,11 +6,20 @@
 //! and evaluations the latest result of each kind wins (a rerun creates a new immutable result).
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::core::names;
 use crate::protocol::{Digest, ErrorCode, FactValue, Facts, ProtocolError};
 use serde::{Deserialize, Serialize};
+
+/// Facts one invocation may produce (output plus `fact.emit`).
+pub(crate) const MAX_FACTS: usize = 1024;
+/// Members of one set-valued fact.
+const MAX_FACT_SET: usize = 10_000;
+
+pub(crate) fn fact_set_too_large(value: &FactValue) -> bool {
+    matches!(value, FactValue::Set(members) if members.len() > MAX_FACT_SET)
+}
 
 /// Index entry for an evidence, verification, evaluation or decision object of a pack.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,7 +84,7 @@ pub fn latest_per_kind<'a>(list: &'a [ResultRef], s: &Subject) -> Vec<&'a Result
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Normalized {
     pub facts: Facts,
-    /// `FACT_NAMESPACE_OWNER: <name>` / `FACT_COLLISION: <name>`; never silently resolved.
+    /// Ownership and collision errors identify the fact. Size errors identify the result digest.
     pub problems: Vec<String>,
 }
 
@@ -85,6 +94,7 @@ pub struct Normalized {
 /// (`producers`: result digest -> extension ID) and checked against `registry` (the Namespace's
 /// registered extension IDs): a fact must not be runtime-reserved and its longest
 /// segment-boundary owner must be its producer. A fact produced by two results is a collision.
+/// Oversized results contribute neither facts nor outcomes and are reported by digest.
 /// Refused facts are dropped and reported, never resolved last-write-wins. Runtime facts are
 /// inserted last and cannot be displaced.
 pub fn normalize_owned(
@@ -95,11 +105,18 @@ pub fn normalize_owned(
 ) -> Normalized {
     let mut out = Normalized::default();
     let mut seen: BTreeMap<String, usize> = BTreeMap::new();
-    let mut collided = std::collections::BTreeSet::new();
+    let mut collided = BTreeSet::new();
+    let mut oversized = BTreeSet::new();
     let produced = latest_per_kind(&results.verifications, s)
         .into_iter()
         .chain(latest_per_kind(&results.evaluations, s));
     for (i, r) in produced.enumerate() {
+        if r.facts.len() > MAX_FACTS || r.facts.values().any(fact_set_too_large) {
+            oversized.insert(r.digest);
+            out.problems
+                .push(format!("FACT_LIMIT_EXCEEDED: {}", r.digest));
+            continue;
+        }
         let producer = producers.get(&r.digest).map(String::as_str);
         for (k, v) in &r.facts {
             let owner = names::fact_owner(registry.iter().map(String::as_str), k);
@@ -122,11 +139,16 @@ pub fn normalize_owned(
         out.facts.remove(&k);
         out.problems.push(format!("FACT_COLLISION: {k}"));
     }
-    insert_runtime_facts(&mut out.facts, results, s);
+    insert_runtime_facts(&mut out.facts, results, s, &oversized);
     out
 }
 
-fn insert_runtime_facts(f: &mut Facts, results: &PackResults, s: &Subject) {
+fn insert_runtime_facts(
+    f: &mut Facts,
+    results: &PackResults,
+    s: &Subject,
+    oversized: &BTreeSet<Digest>,
+) {
     let mut counts: BTreeMap<&str, i64> = BTreeMap::new();
     for e in results.evidence.iter().filter(|e| bound(e, s)) {
         *counts.entry(e.kind.as_str()).or_default() += 1;
@@ -134,13 +156,19 @@ fn insert_runtime_facts(f: &mut Facts, results: &PackResults, s: &Subject) {
     for (k, n) in counts {
         f.insert(crate::policy::evidence_fact(k), FactValue::Int(n));
     }
-    for v in latest_per_kind(&results.verifications, s) {
+    for v in latest_per_kind(&results.verifications, s)
+        .into_iter()
+        .filter(|r| !oversized.contains(&r.digest))
+    {
         f.insert(
             crate::policy::verification_fact(&v.kind),
             FactValue::Text(v.outcome.clone()),
         );
     }
-    for v in latest_per_kind(&results.evaluations, s) {
+    for v in latest_per_kind(&results.evaluations, s)
+        .into_iter()
+        .filter(|r| !oversized.contains(&r.digest))
+    {
         f.insert(
             crate::policy::evaluation_fact(&v.kind),
             FactValue::Text(v.outcome.clone()),
@@ -161,7 +189,7 @@ fn insert_runtime_facts(f: &mut Facts, results: &PackResults, s: &Subject) {
 pub fn normalize(results: &PackResults, s: &Subject) -> Facts {
     let mut f = Facts::new();
     let mut seen: BTreeMap<String, usize> = BTreeMap::new();
-    let mut collided = std::collections::BTreeSet::new();
+    let mut collided = BTreeSet::new();
     let produced = latest_per_kind(&results.verifications, s)
         .into_iter()
         .chain(latest_per_kind(&results.evaluations, s));
@@ -181,7 +209,7 @@ pub fn normalize(results: &PackResults, s: &Subject) -> Facts {
     for k in collided {
         f.remove(&k);
     }
-    insert_runtime_facts(&mut f, results, s);
+    insert_runtime_facts(&mut f, results, s, &BTreeSet::new());
     f
 }
 
@@ -297,6 +325,79 @@ mod tests {
         let used = inputs(&results, &s);
         assert_eq!(used.verifications.len(), 1);
         assert_eq!(used.evidence.len(), 2);
+    }
+
+    #[test]
+    fn normalization_rejects_oversized_results_until_replaced() {
+        let subject = Subject {
+            generation: 1,
+            candidate: d(1),
+        };
+        let owner = "org.example.kv".to_string();
+        let registry = [owner.clone()];
+        let verification_status = crate::policy::verification_fact("kv.expect");
+        let evaluation_status = crate::policy::evaluation_fact("kv.size");
+        let mut verification = r("kv.expect", 1, 1, 2, "PASS");
+        verification.facts = (0..MAX_FACTS)
+            .map(|i| (format!("{owner}.item{i}"), FactValue::Bool(true)))
+            .collect();
+        let mut evaluation = r("kv.size", 1, 1, 3, "ALLOW");
+        let set_key = format!("{owner}.members");
+        let mut members: BTreeSet<_> = (0..MAX_FACT_SET).map(|i| i.to_string()).collect();
+        evaluation
+            .facts
+            .insert(set_key.clone(), FactValue::Set(members.clone()));
+        let mut producers = BTreeMap::from([
+            (verification.digest, owner.clone()),
+            (evaluation.digest, owner.clone()),
+        ]);
+        let mut results = PackResults {
+            verifications: vec![r("kv.expect", 1, 1, 1, "FAIL"), verification],
+            evaluations: vec![evaluation],
+            ..Default::default()
+        };
+
+        let admitted = normalize_owned(&results, &subject, &registry, &producers);
+        assert!(admitted.problems.is_empty());
+        assert_eq!(admitted.facts.len(), MAX_FACTS + 3);
+        assert_eq!(
+            admitted.facts[&verification_status],
+            FactValue::Text("PASS".into())
+        );
+        assert_eq!(
+            admitted.facts[&evaluation_status],
+            FactValue::Text("ALLOW".into())
+        );
+
+        results.verifications[1]
+            .facts
+            .insert(format!("{owner}.extra"), FactValue::Bool(true));
+        members.insert("extra".into());
+        results.evaluations[0]
+            .facts
+            .insert(set_key, FactValue::Set(members));
+        let refused = normalize_owned(&results, &subject, &registry, &producers);
+        assert_eq!(
+            refused.problems,
+            [
+                format!("FACT_LIMIT_EXCEEDED: {}", results.verifications[1].digest),
+                format!("FACT_LIMIT_EXCEEDED: {}", results.evaluations[0].digest),
+            ]
+        );
+        assert!(refused.facts.is_empty());
+
+        let mut replacement = r("kv.expect", 1, 1, 4, "PASS");
+        let replacement_key = format!("{owner}.checked");
+        replacement
+            .facts
+            .insert(replacement_key.clone(), FactValue::Bool(true));
+        producers.insert(replacement.digest, owner);
+        results.verifications.push(replacement);
+        results.evaluations.push(r("kv.size", 1, 1, 5, "ALLOW"));
+        let admitted = normalize_owned(&results, &subject, &registry, &producers);
+        assert!(admitted.problems.is_empty());
+        assert_eq!(admitted.facts.len(), 3);
+        assert_eq!(admitted.facts[&replacement_key], FactValue::Bool(true));
     }
 
     /// 0.1.1 security fix: stored facts that are reserved, misattributed or produced twice are

@@ -4,7 +4,17 @@ All notable changes are documented here. Protocol, extension-contract and confor
 
 ## [Unreleased]
 
-## [0.1.1] - pending publication
+## [0.1.2] - pending publication
+
+Protocol 0.1.0, extension contract 0.1.0, conformance suite 0.1.0, data root schema 1.
+
+### Security
+
+- Apply the existing extension fact-size limits to stored verification and evaluation
+  results. Qualification and promotion reject oversized results. A fresh result can
+  replace an inadmissible result while preserving history.
+
+## [0.1.1] - 2026-12-11
 
 Protocol 0.1.0, extension contract 0.1.0, conformance suite 0.1.0, data root schema 1.
 
