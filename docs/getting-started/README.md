@@ -9,10 +9,10 @@ In about ten minutes you will run the reference daemon, create a Namespace, and 
 
 ## 1. Install the tools
 
-Download `openaevcd` (the daemon) and `openaevc-inspect` (decode, digest and verify) for your platform. The release also includes `openaevc-conformance` (the conformance suite). See the [v0.1.1 release downloads](https://github.com/calvehq/openaevc/releases/tag/v0.1.1).
+Download `openaevcd` (the daemon) and `openaevc-inspect` (decode, digest and verify) for your platform. The release also includes `openaevc-conformance` (the conformance suite). See the [v0.1.2 release downloads](https://github.com/calvehq/openaevc/releases/tag/v0.1.2).
 
 ```sh
-base=https://github.com/calvehq/openaevc/releases/download/v0.1.1
+base=https://github.com/calvehq/openaevc/releases/download/v0.1.2
 target=x86_64-unknown-linux-gnu          # or aarch64-apple-darwin; on Windows use the .exe files
 for b in openaevcd openaevc-inspect; do curl -fLO "$base/$b-$target"; done
 curl -fLO "$base/SHA256SUMS" && sha256sum -c --ignore-missing SHA256SUMS
@@ -54,7 +54,7 @@ Every program below does the same thing, from the directory that holds `admin.js
 ### Python
 
 ```sh
-pip install openaevc==0.1.1
+pip install openaevc==0.1.2
 ```
 
 ```python
@@ -88,7 +88,7 @@ print("baseline", baseline, "valid:", valid)
 ### TypeScript (Node ≥ 22.6)
 
 ```sh
-npm i @openaevc/sdk@0.1.1
+npm i @openaevc/sdk@0.1.2
 ```
 
 ```js
@@ -119,7 +119,7 @@ console.log({ namespace, pack, state: result.state, promoted, baseline, valid })
 ### Go
 
 ```sh
-go get github.com/calvehq/openaevc/sdk/go@v0.1.1
+go get github.com/calvehq/openaevc/sdk/go@v0.1.2
 ```
 
 ```go
@@ -183,8 +183,8 @@ The Rust client SDK (`openaevc-sdk`) is not on crates.io yet; take it and the `o
 
 ```toml
 [dependencies]
-openaevc = { git = "https://github.com/calvehq/openaevc", tag = "v0.1.1", features = ["full"] }
-openaevc-sdk = { git = "https://github.com/calvehq/openaevc", tag = "v0.1.1" }
+openaevc = { git = "https://github.com/calvehq/openaevc", tag = "v0.1.2", features = ["full"] }
+openaevc-sdk = { git = "https://github.com/calvehq/openaevc", tag = "v0.1.2" }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 ```

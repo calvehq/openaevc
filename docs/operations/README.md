@@ -56,6 +56,7 @@ On startup the runtime verifies the schema version, the committed objects and ev
 ## Upgrades
 
 Upgrading from v0.1.0 to v0.1.1 requires no data-root migration because both releases use schema 1.
+Upgrading from v0.1.1 to v0.1.2 requires no data-root migration (schema 1). Qualification and promotion now reject stored verification or evaluation results that exceed the extension fact-size limits; rerun verification to replace them.
 Use the extension's registered ID followed by a dot as the prefix for its fact keys, and update policies that refer to the old keys.
 Re-register rebuilt extensions with their new artifact digests. If qualification or promotion rejects older facts, rerun verification with the updated extension.
 See the [extension authoring guide](../extension-authoring/README.md#2-handle-operations).

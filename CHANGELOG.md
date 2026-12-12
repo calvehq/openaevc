@@ -4,7 +4,7 @@ All notable changes are documented here. Protocol, extension-contract and confor
 
 ## [Unreleased]
 
-## [0.1.2] - pending publication
+## [0.1.2] - 2026-12-12
 
 Protocol 0.1.0, extension contract 0.1.0, conformance suite 0.1.0, data root schema 1.
 
