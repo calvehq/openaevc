@@ -9,7 +9,7 @@ All SDKs speak the same protocol: they build envelopes, encode them as determini
 | Python     | `sdk/python`     | standard library (≥ 3.10) | HTTP (TCP, Unix)                  |
 | Go         | `sdk/go`         | standard library (≥ 1.22) | HTTP (TCP, Unix)                  |
 
-Installing: `pip install openaevc`, `npm i @openaevc/sdk`, `go get github.com/calvehq/openaevc/sdk/go@v0.1.1`; Rust below. [Getting started](../getting-started/README.md) runs the same first flow in all four.
+Installing: `pip install openaevc`, `npm i @openaevc/sdk`, `go get github.com/calvehq/openaevc/sdk/go@v0.1.2`; Rust below. [Getting started](../getting-started/README.md) runs the same first flow in all four.
 
 ## Rust
 
@@ -17,8 +17,8 @@ Installing: `pip install openaevc`, `npm i @openaevc/sdk`, `go get github.com/ca
 
 ```toml
 [dependencies]
-openaevc = { git = "https://github.com/calvehq/openaevc", tag = "v0.1.1", features = ["full"] }
-openaevc-sdk = { git = "https://github.com/calvehq/openaevc", tag = "v0.1.1" }
+openaevc = { git = "https://github.com/calvehq/openaevc", tag = "v0.1.2", features = ["full"] }
+openaevc-sdk = { git = "https://github.com/calvehq/openaevc", tag = "v0.1.2" }
 ```
 
 ```rust

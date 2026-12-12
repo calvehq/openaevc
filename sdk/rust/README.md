@@ -6,8 +6,8 @@ Not on crates.io yet; depend on it, and on `openaevc`, from the same release tag
 
 ```toml
 [dependencies]
-openaevc = { git = "https://github.com/calvehq/openaevc", tag = "v0.1.1", features = ["full"] }
-openaevc-sdk = { git = "https://github.com/calvehq/openaevc", tag = "v0.1.1" }
+openaevc = { git = "https://github.com/calvehq/openaevc", tag = "v0.1.2", features = ["full"] }
+openaevc-sdk = { git = "https://github.com/calvehq/openaevc", tag = "v0.1.2" }
 ```
 
 ```rust

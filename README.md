@@ -24,10 +24,10 @@
 
 | What | How |
 | --- | --- |
-| Daemon and tools (`openaevcd`, `openaevc-inspect`, `openaevc-conformance`) | signed binaries on the [v0.1.1 release page](https://github.com/calvehq/openaevc/releases/tag/v0.1.1) |
+| Daemon and tools (`openaevcd`, `openaevc-inspect`, `openaevc-conformance`) | signed binaries on the [v0.1.2 release page](https://github.com/calvehq/openaevc/releases/tag/v0.1.2) |
 | Python SDK | `pip install openaevc` |
 | TypeScript SDK | `npm i @openaevc/sdk` |
-| Go SDK | `go get github.com/calvehq/openaevc/sdk/go@v0.1.1` |
+| Go SDK | `go get github.com/calvehq/openaevc/sdk/go@v0.1.2` |
 | Rust crate (protocol, runtime, transport, extension contract) | `cargo add openaevc` ([features](crates/openaevc/README.md)) |
 
 **[Getting started](docs/getting-started/README.md)**: run the daemon and take a first change to an immutable Baseline in Python, TypeScript, Go or Rust.
