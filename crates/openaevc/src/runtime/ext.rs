@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 use crate::runtime::records::{self, ExtensionRecord};
 use crate::runtime::tx::Tx;
 use crate::runtime::Result;
+use crate::verification::{fact_set_too_large, MAX_FACTS};
 
 /// Resolves a registration entrypoint inside one of the configured extension directories.
 pub(crate) fn resolve_entrypoint(dirs: &[PathBuf], entry: &str) -> Result<PathBuf> {
@@ -102,10 +103,6 @@ struct Calls<'a> {
 }
 
 const MAX_EVIDENCE: usize = 16;
-/// Facts one invocation may produce (output plus `fact.emit`).
-pub(crate) const MAX_FACTS: usize = 1024;
-/// Members of one set-valued fact.
-const MAX_FACT_SET: usize = 10_000;
 const MAX_PROCESS_OUTPUT: usize = 1024 * 1024;
 
 impl HostCallHandler for Calls<'_> {
@@ -338,7 +335,7 @@ pub(crate) fn admit_facts(
                 },
             ));
         }
-        if matches!(&v, FactValue::Set(s) if s.len() > MAX_FACT_SET) {
+        if fact_set_too_large(&v) {
             return Err(fact_refused(producer, format!("fact set {k} is too large")));
         }
         if facts.insert(k.clone(), v).is_some() {
