@@ -1,6 +1,10 @@
 # 0023. Trust classes, runtime-derived evidence origin, no elevation, producer facts (PADR-23)
 
-- Status: **architectural direction approved conditionally by the owner (2026-11-28); not formally accepted.** Required guarantees: runtime-derived trust classes, origin verification, producer attribution, no elevation. Formal acceptance needs the full text to be shown to conform to them. Implementation (M4) is still open.
+- Status: **proposed.** The owner approved the direction (2026-11-28) and its six principles
+  (2026-12-12): external claims cannot impersonate host-run verification; imports stay inert;
+  origin is host-assigned; provenance, registration identity and producer facts are protected;
+  untrusted evidence cannot satisfy a host-verification requirement; no external claim qualifies
+  or promotes on its own. Implemented (M4). Formal acceptance is the owner's decision.
 - Plan: §7.2.1 (O3/O7/O9; C4, C8, C21), milestones M1 → M4
 
 ## Context
@@ -19,6 +23,8 @@ unverified claim, and policy cannot require evidence from a specific principal.
    principal, an `extension` field is a claim); 4 authenticated attestation (a class-3 payload
    whose signature a declared verifier kind checked, as a class-2 result); 5 policy-qualified
    (an `ALLOW` decision). Authenticity is not truth and not sufficiency: policy decides.
+   `evidence.<k>.count` counts every class. A policy that requires host-run evidence names
+   `verification.<kind>.status`, `evidence.<k>.host_count` or `evidence.<k>.producers`.
 2. **`origin`.** New-version `evidence` objects carry a runtime-derived
    `origin: HOST_INVOCATION | REGISTERED`. A client-supplied `origin` is `INVALID_ARGUMENT`.
    v0.1 evidence objects stay valid and are classified by their `sources`.
@@ -40,16 +46,23 @@ unverified claim, and policy cannot require evidence from a specific principal.
 - Self-declared trust labels in payloads: rejected (no authority, trivially forged).
 - A wall-clock fact for policy: rejected for v0.2 (AEVC-POL-0002; breaks decision determinism).
 
-## Tests required before M4 can close
+## Tests
 
-`evidence.origin_forgery`, `evidence.imported_result_inert`, `verification.reregistered_manifest`,
-`verification.wrong_candidate`, `verification.invoker_unauthorized`, `evidence.producer_fact`,
-`policy.no_clock`, `promotion.stale_evidence_reverified`.
+| Requirement | Executable test |
+|---|---|
+| origin forgery | conformance `evidence.origin`; scenario `client_origin_refused` |
+| imported results inert | testkit `trust_v02::imported_results_and_evidence_are_inert` |
+| re-registered manifest | conformance `verification.reregistered_manifest` |
+| wrong candidate | conformance `lifecycle.reopen_invalidates`, `evidence.binding` |
+| unauthorized invoker | testkit `authorization_coverage` |
+| producer facts | conformance `evidence.origin` (`producers`, `host_count`) |
+| no clock | conformance `policy.no_clock` |
+| stale evidence | conformance `promotion.stale_evidence_reverified` |
 
 ## Open questions for the owner
 
-- Should `origin` also be recorded on `verification_result`/`evaluation_result`, or is the object
-  kind sufficient there (the draft says the kind is sufficient)?
+- `origin` on `verification_result`/`evaluation_result`: *implemented (pending this review)* as
+  not recorded; the object kind makes them class 2, and they carry invocation provenance.
 - `policy.no_clock` rule. *Implemented (pending this review):* every `aevc.` fact is reserved and
   v0.2 defines none, so a policy referencing any `aevc.` fact is refused (AEVC-POL-0010). An earlier
   draft rejected fact names ending in `time`/`now`/`timestamp`/`expires_at`/`issued_at`; that was

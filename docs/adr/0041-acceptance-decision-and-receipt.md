@@ -38,8 +38,17 @@ The signed command receipt of the promotion is the transition receipt.
   A later decision supersedes an earlier one.
 - **Indeterminate.** A decision outcome is `ALLOW` or `DENY`; there is no third outcome. An
   `INDETERMINATE` external invocation records no verification result (AEVC-EXT-0014), so it
-  contributes no fact. A rule that needs that verifier's fact sees it absent and is not
-  satisfied. The decision is `DENY`, and the unmet rule is recorded.
+  contributes no fact. An absent fact makes every comparison false except `ne`, and `not`
+  inverts (v0.1 semantics). So a positive rule (`eq PASS`, `exists`) is unsatisfied and the
+  decision is `DENY` with the rule recorded, but a negative rule such as `ne FAIL` is satisfied.
+  Policies that require a verifier to have run use positive rules.
+
+## Owner decisions open
+
+1. Keep the three-object chain (as built), add a signed `AcceptanceReceiptV2` object, or add a
+   derived, non-authoritative acceptance view query.
+2. Absent-fact semantics: keep the v0.1 meaning and document "use positive rules", or record an
+   `INDETERMINATE` status fact so that `ne FAIL` no longer passes (a protocol-visible change).
 
 ## Consequences
 

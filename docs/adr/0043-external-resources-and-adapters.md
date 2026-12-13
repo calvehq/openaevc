@@ -1,6 +1,7 @@
 # 0043. External resources and replaceable adapters (PADR-11)
 
-- Status: proposed (as-built record, 2026-12-12; the Git-integration choice is the owner's)
+- Status: proposed (as-built record, 2026-12-12). Owner decision 2026-12-12: Git stays
+  Calve-owned; this repository provides a consumer-contract fixture, not a Git adapter.
 - Date: 2026-12-12
 
 ## Context
@@ -38,8 +39,5 @@ Plan §11 asks that no VCS become a protocol dependency. It asks for:
 - The §11.2 capability declarations are not a manifest field: resolve-to-immutable,
   independently verifiable identities, compare without materialization, streaming bounds,
   conditional publish and idempotency, conflict-evaluation quality.
-- No Git reference integration and no Calve consumer fixture exist here. Per §11.3 the owner
-  chooses between:
-  1. a Git example under `examples/`;
-  2. a Calve-owned adapter, with a consumer fixture here and the Calve task recorded in
-     the Calve v0.2.0 handoff.
+- The Calve consumer-contract fixture (owner's choice under §11.3) is not yet written. It is
+  domain-neutral: no Git dependency and no Calve-specific fields.
