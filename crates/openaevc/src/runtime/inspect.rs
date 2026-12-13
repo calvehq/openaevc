@@ -30,6 +30,21 @@ fn results(tx: &Tx<'_>, id: PackId) -> Result<PackResults> {
         .unwrap_or_default())
 }
 
+/// One keyset page of `rest` (in sequence order) under `limit`: its length and `next`.
+/// Results recorded by one transaction share a sequence, and the cursor is a sequence, so a page
+/// never ends inside such a group: it stops before it, or carries a group larger than `limit` whole.
+fn seq_page<T>(rest: &[T], limit: usize, seq: impl Fn(&T) -> u64) -> (usize, Option<u64>) {
+    let mut end = limit.min(rest.len());
+    if end > 0 && end < rest.len() && seq(&rest[end - 1]) == seq(&rest[end]) {
+        let s = seq(&rest[end]);
+        end = match rest[..end].iter().rposition(|x| seq(x) != s) {
+            Some(i) => i + 1,
+            None => rest.iter().position(|x| seq(x) != s).unwrap_or(rest.len()),
+        };
+    }
+    (end, (end < rest.len()).then(|| seq(&rest[end - 1])))
+}
+
 /// Every recorded result of a pack, typed, in creation order.
 fn typed(r: PackResults) -> Vec<(ResultType, ResultRef)> {
     let mut all: Vec<(ResultType, ResultRef)> = r
@@ -71,10 +86,8 @@ pub(crate) fn list_results(
                 && after.is_none_or(|a| r.sequence > a)
         })
         .collect();
-    let page = &rest[..limit.min(rest.len())];
-    let next = (rest.len() > page.len())
-        .then(|| page.last().map(|(_, r)| r.sequence))
-        .flatten();
+    let (end, next) = seq_page(&rest, limit, |(_, r)| r.sequence);
+    let page = &rest[..end];
     let items: Vec<Value> = page
         .iter()
         .map(|(t, r)| {
@@ -386,7 +399,8 @@ pub(crate) fn evidence_references(
         .into_iter()
         .filter(|(_, r)| r.digest != evidence && after.is_none_or(|a| r.sequence > a))
         .collect();
-    let page = &rest[..limit.min(rest.len())];
+    let (end, next) = seq_page(&rest, limit, |(_, r)| r.sequence);
+    let page = &rest[..end];
     let mut references = vec![];
     for (t, r) in page {
         let o = tx
@@ -418,9 +432,6 @@ pub(crate) fn evidence_references(
             }));
         }
     }
-    let next = (rest.len() > page.len())
-        .then(|| page.last().map(|(_, r)| r.sequence))
-        .flatten();
     // The promoted pack lists the evidence it was accepted on; reported with the last page.
     let mut promoted = None;
     if next.is_none() {
@@ -444,4 +455,48 @@ pub(crate) fn evidence_references(
         "scanned": page.len(),
         "source_seq": tx.head_seq(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::seq_page;
+
+    /// Walks `seqs` page by page the way a client does (`after` = the previous `next`).
+    fn walk(seqs: &[u64], limit: usize) -> Vec<u64> {
+        let (mut got, mut after) = (vec![], None);
+        loop {
+            let rest: Vec<u64> = seqs
+                .iter()
+                .copied()
+                .filter(|s| after.is_none_or(|a| *s > a))
+                .collect();
+            let (end, next) = seq_page(&rest, limit, |s| *s);
+            assert!(end > 0 || rest.is_empty(), "a page always makes progress");
+            got.extend_from_slice(&rest[..end]);
+            match next {
+                Some(n) => after = Some(n),
+                None => return got,
+            }
+        }
+    }
+
+    #[test]
+    fn a_page_never_splits_results_of_one_sequence() {
+        // One transaction records several results under the same sequence.
+        let seqs = [3, 3, 5, 7, 7, 7, 9];
+        for limit in 1..=8 {
+            assert_eq!(walk(&seqs, limit), seqs, "limit {limit}");
+        }
+        assert_eq!(
+            seq_page(&seqs, 4, |s| *s),
+            (3, Some(5)),
+            "backs off to the group start"
+        );
+        assert_eq!(
+            seq_page(&seqs, 1, |s| *s),
+            (2, Some(3)),
+            "carries a group larger than limit"
+        );
+        assert_eq!(seq_page(&seqs, 7, |s| *s), (7, None));
+    }
 }

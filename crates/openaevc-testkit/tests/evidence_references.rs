@@ -162,10 +162,31 @@ fn references_match_the_oracle_across_pages() {
         ["evidence", "verification", "evaluation"],
         "the fixture cites the evidence once of each kind"
     );
+    // Results one transaction recorded share a sequence; a page of 1 carries such a group whole
+    // (AEVC-QRY-0001/0010), so the bound is the widest group, and the walk still skips nothing.
+    let all =
+        s.h.client(&s.root, s.ns)
+            .query(Query::ListPackResults {
+                pack: s.pack,
+                result: None,
+                generation: None,
+                after: None,
+                limit: None,
+            })
+            .unwrap();
+    let mut groups = std::collections::BTreeMap::<u64, u64>::new();
+    for r in all["results"].as_array().unwrap() {
+        *groups.entry(r["sequence"].as_u64().unwrap()).or_default() += 1;
+    }
+    let widest = groups.values().copied().max().unwrap();
+    assert!(
+        widest > 1,
+        "the fixture records results that share a sequence"
+    );
     let (mut got, mut after) = (vec![], None);
     let last = loop {
         let p = refs(&s, &s.root, s.ns, s.cited, after, 1).unwrap();
-        assert!(p["scanned"].as_u64().unwrap() <= 1);
+        assert!(p["scanned"].as_u64().unwrap() <= widest);
         assert_eq!(p["scope"], "subject_pack");
         for r in p["references"].as_array().unwrap() {
             got.push((
