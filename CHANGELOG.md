@@ -133,6 +133,13 @@ Work toward protocol 0.2.0. Data root schema stays 1 (no DDL change).
     bounds one `ListEventPage`. Paged answers carry `source_seq`.
   - SDK helpers in Rust, TypeScript, Python and Go: `get_operation_status`, `list_event_page`,
     `list_evidence_references`.
+- External resource adapters (plan §11, ADR 0043, `spec/adapters.md`, AEVC-ADP-0001..0007): a
+  generic adapter contract as extension-defined operations `org.openaevc.adapter@1`
+  (`describe`, `resolve`, `compare`, `read`, `publish`, `reconcile`), with no vendor or
+  version-control fields. The host library `openaevc::extension::adapter` computes read digests
+  and treats an uncertain publication as unknown: it is never retried and is settled by
+  `reconcile`. New fixture modes `adapter` and `adapter-readonly`; conformance cases
+  `adapter.consumer_workflow` and `adapter.host_contract`.
 - Step 7b (M11): tests for MA-05 (partial verifier output, including crashes around recording
   and the daemon path), MA-13/14 (writer ownership with real daemon processes) and MA-28 (frozen
   v0.1.0 clients against the v0.2 daemon), plus the missing assertions of 17 other MA scenarios

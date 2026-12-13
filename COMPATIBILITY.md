@@ -160,6 +160,9 @@ Immutable objects are never reinterpreted: an incompatible object change introdu
   `max_query_response_bytes` (default 64 MiB); an answer over it fails `RESOURCE_LIMIT` instead of
   being returned, which affects 0.1 clients only for answers of that size. A 0.2 subscription
   whose cursor is ahead of the journal head is refused; a 0.1 subscription is unchanged.
+- **Adapter contract.** The adapter contract (`spec/adapters.md`) adds no protocol message,
+  command, query or manifest field. Adapters are extensions declaring operations under
+  `org.openaevc.adapter`. An extension that declares none is unaffected.
 
 ### Integrator requirements for v0.2 (SDKs, Calve)
 

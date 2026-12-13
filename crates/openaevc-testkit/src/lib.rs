@@ -424,6 +424,8 @@ pub const FIXTURE_MODES: &[&str] = &[
     "wrong-id",
     "op-mandatory",
     "op-optional",
+    "adapter",
+    "adapter-readonly",
 ];
 
 /// Builds the extension packages once per test process and returns the target directory.

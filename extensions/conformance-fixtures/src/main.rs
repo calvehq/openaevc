@@ -34,7 +34,10 @@
 //! resource.compare@1.0`, mandatory or optional), and `stream` (ADR 0028: declares
 //! `org.openaevc.conformance/stream.dump@1` as `bounded_stream` and `stream.plain@1` as
 //! `none`; input `{"behave", "bytes"}` selects `ok`, `endless`, `gap`, `dup`, `oversize`,
-//! `bad-digest`, `flood` or, on `stream.plain`, `chunk`).
+//! `bad-digest`, `flood` or, on `stream.plain`, `chunk`), and `adapter` / `adapter-readonly`
+//! (the generic adapter contract of `spec/adapters.md` over a versioned key/value tree held in
+//! `adapter-state.json` in the working directory; the read-only variant declares neither
+//! `publish` nor `reconcile`).
 #![forbid(unsafe_code)]
 
 use std::io::Write;
@@ -187,6 +190,24 @@ impl Extension for Fixture {
                     streaming: StreamingProfile::None,
                     mandatory: mode == "op-mandatory",
                 }],
+                "adapter" | "adapter-readonly" => {
+                    use openaevc::extension::adapter::{Op, CONTRACT, NAMESPACE};
+                    Op::ALL
+                        .into_iter()
+                        .filter(|o| mode == "adapter" || !matches!(o, Op::Publish | Op::Reconcile))
+                        .map(|o| OperationDescriptor {
+                            namespace: NAMESPACE.into(),
+                            name: o.name().into(),
+                            contract_version: CONTRACT.into(),
+                            input_schema_digest: None,
+                            output_schema_digest: None,
+                            required_host_capabilities: vec![],
+                            side_effect_class: o.side_effect(),
+                            streaming: o.streaming(),
+                            mandatory: false,
+                        })
+                        .collect()
+                }
                 "stream" => [
                     ("stream.dump", StreamingProfile::BoundedStream),
                     ("stream.plain", StreamingProfile::None),
@@ -233,6 +254,7 @@ impl Extension for Fixture {
         };
         match self.mode.as_str() {
             "stream" => stream_op(op, host),
+            "adapter" | "adapter-readonly" => adapter_op(op, host),
             "undeclared-resource" => {
                 let resource = ResourceRef {
                     kind: "secret.store".into(),
@@ -787,4 +809,111 @@ fn stream_op(op: Operation, host: &mut HostContext<'_>) -> Result<Value, WireErr
         _ => return Err(WireError::new("unsupported", behave)),
     }
     Ok(serde_json::json!({"bytes": n}))
+}
+
+/// `adapter` and `adapter-readonly` modes: the generic adapter contract (`spec/adapters.md`)
+/// over a versioned key/value tree kept in `adapter-state.json` in the working directory (the
+/// extension's directory), so a test can change a reference between calls. State fields:
+/// `refs` (locator → version), `versions` (version → {path → text}), `published`
+/// (idempotency key → version), `publish_count`, and the misbehaviours `confidence`,
+/// `lie_digest` (read claims a wrong content digest) and `crash_after_publish` (exits after
+/// publishing, before answering). No version-control system is involved.
+fn adapter_op(op: Operation, host: &mut HostContext<'_>) -> Result<Value, WireError> {
+    use serde_json::json;
+    let Operation::Call { name, input, .. } = op else {
+        return Err(WireError::new("unsupported", op.name()));
+    };
+    let file = std::path::Path::new("adapter-state.json");
+    let mut st: Value = std::fs::read(file)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .ok_or_else(|| WireError::new("unavailable", "no adapter state"))?;
+    let save = |st: &Value| {
+        std::fs::write(file, serde_json::to_vec(st).unwrap_or_default())
+            .map_err(|e| WireError::new("unavailable", e.to_string()))
+    };
+    let s = |k: &str| input[k].as_str().unwrap_or_default().to_owned();
+    let (locator, idem) = (s("locator"), s("idempotency_key"));
+    let missing = |what: String| WireError::new("not_found", what);
+    match name.as_str() {
+        "describe" => Ok(json!({
+            "resource_kinds": ["org.example.tree"],
+            "identity": "sha256",
+            "confidence": st["confidence"].as_str().unwrap_or("advisory"),
+            "scopes": ["read", "publish"],
+        })),
+        "resolve" => {
+            let v = st["refs"][&locator]
+                .as_str()
+                .ok_or_else(|| missing(format!("reference {locator}")))?;
+            Ok(json!({"kind": s("kind"), "locator": locator, "version": v}))
+        }
+        "compare" => {
+            let tree = |v: String| {
+                st["versions"][&v]
+                    .as_object()
+                    .cloned()
+                    .ok_or_else(|| missing(format!("version {v}")))
+            };
+            let (a, b) = (tree(s("from"))?, tree(s("to"))?);
+            let keys = |m: &serde_json::Map<String, Value>| {
+                m.keys().cloned().collect::<std::collections::BTreeSet<_>>()
+            };
+            let (ka, kb) = (keys(&a), keys(&b));
+            Ok(json!({
+                "added": kb.difference(&ka).collect::<Vec<_>>(),
+                "removed": ka.difference(&kb).collect::<Vec<_>>(),
+                "changed": ka.intersection(&kb).filter(|k| a[*k] != b[*k]).collect::<Vec<_>>(),
+            }))
+        }
+        "read" => {
+            let (version, path) = (s("version"), s("path"));
+            let text = st["versions"][&version][&path]
+                .as_str()
+                .ok_or_else(|| missing(format!("{path} in {version}")))?
+                .to_owned();
+            host.emit(text.as_bytes())?;
+            let claimed = if st["lie_digest"] == true {
+                openaevc::crypto::sha256(b"not the content")
+            } else {
+                openaevc::crypto::sha256(text.as_bytes())
+            };
+            Ok(json!({"content_digest": claimed, "length": text.len()}))
+        }
+        "publish" => {
+            if let Some(v) = st["published"][&idem].as_str() {
+                return Ok(json!({"outcome": "published", "version": v}));
+            }
+            let current = st["refs"][&locator]
+                .as_str()
+                .ok_or_else(|| missing(format!("reference {locator}")))?
+                .to_owned();
+            if current != s("expected_version") {
+                return Err(WireError::new(
+                    "conflict",
+                    format!("{locator} is at {current}"),
+                ));
+            }
+            let mut tree = st["versions"][&current].clone();
+            tree["published"] = json!(s("content_digest"));
+            let new =
+                openaevc::crypto::sha256(format!("{current}+{}", s("content_digest")).as_bytes())
+                    .to_string();
+            st["versions"][&new] = tree;
+            st["refs"][&locator] = json!(new);
+            st["published"][&idem] = json!(new);
+            st["publish_count"] = json!(st["publish_count"].as_u64().unwrap_or(0) + 1);
+            save(&st)?;
+            if st["crash_after_publish"] == true {
+                // The external effect happened; the answer never arrives.
+                std::process::exit(3);
+            }
+            Ok(json!({"outcome": "published", "version": new}))
+        }
+        "reconcile" => Ok(match st["published"][&idem].as_str() {
+            Some(v) => json!({"outcome": "published", "version": v}),
+            None => json!({"outcome": "absent"}),
+        }),
+        other => Err(WireError::new("unsupported", other)),
+    }
 }

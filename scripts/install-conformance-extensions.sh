@@ -12,6 +12,6 @@ for name in openaevc-ext-reference-kv openaevc-ext-reference-null; do
 done
 for mode in well-behaved undeclared-resource undeclared-process oversized invalid-frame \
             wrong-digest slow incompatible crash partial probe detached-child no-read wants-unsupported \
-            kind-thief upgrade; do
+            kind-thief upgrade adapter adapter-readonly; do
   cp "$src/openaevc-ext-conformance-fixtures$exe" "$dst/conformance-fixture-$mode$exe"
 done

@@ -1,5 +1,6 @@
 //! Case registry. Each case lists the requirement IDs it verifies.
 
+mod adapters;
 mod authority;
 mod core;
 mod decisions;
@@ -130,6 +131,8 @@ registry! {
     "extension.wasm_runner", ExtensionHost, ["AEVC-EXT-0016"], extension::wasm_runner;
     "extension.operation_descriptors", ExtensionHost, ["AEVC-EXT-0017"], extension::operation_descriptors;
     "extension.streaming", ExtensionHost, ["AEVC-EXT-0018"], extension::streaming;
+    "adapter.consumer_workflow", ExtensionHost, ["AEVC-ADP-0002", "AEVC-ADP-0003", "AEVC-ADP-0005"], adapters::consumer_workflow;
+    "adapter.host_contract", ExtensionHost, ["AEVC-ADP-0001", "AEVC-ADP-0004", "AEVC-ADP-0006", "AEVC-ADP-0007"], adapters::host_contract;
     "concurrency.query_during_extension_call", ExtensionHost, ["AEVC-EVT-0006"], extension::query_during_extension_call;
     "policy.fact_namespaces", ExtensionHost, ["AEVC-POL-0009"], extension::fact_namespaces;
     "lifecycle.remediation", ExtensionHost, ["AEVC-LIFE-0010"], extension::remediation;

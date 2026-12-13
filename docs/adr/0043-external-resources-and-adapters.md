@@ -1,6 +1,6 @@
 # 0043. External resources and replaceable adapters (PADR-11)
 
-- Status: proposed (as-built record, 2026-12-12). Owner decision 2026-12-12: Git stays
+- Status: proposed (as-built record, 2026-12-13). Owner decision 2026-12-12: Git stays
   Calve-owned; this repository provides a consumer-contract fixture, not a Git adapter.
 - Date: 2026-12-12
 
@@ -34,10 +34,26 @@ Plan §11 asks that no VCS become a protocol dependency. It asks for:
     (`boundary.rs::b_boundary_dependencies`).
 - **Git** has no code in this repository. The core compiles without it (architecture check).
 
-## Open
+- **Adapter contract** (`spec/adapters.md`, AEVC-ADP-0001..0007). The §11.2 capabilities are
+  extension-defined operations under `org.openaevc.adapter@1`: `describe`, `resolve`
+  (mutable reference to immutable version), `compare` and `read` (no materialization; `read` is
+  a `bounded_stream` with a host-computed digest), `publish` (`external`, conditional on the
+  expected version, with an idempotency key) and `reconcile`. Declaration, discovery,
+  capability grants and streaming reuse AEVC-EXT-0017/0018; no manifest field was added. An
+  uncertain publication is unknown, never retried, and settled only by `reconcile`.
+- **Host library.** `openaevc::extension::adapter` is the single host-side implementation. The
+  reference daemon invokes no adapter operations.
+- **Consumer-contract fixture** (owner's §11.3 choice). The `adapter` conformance fixture
+  implements the contract over a versioned key/value tree. It has no Git dependency and no
+  consumer-specific fields. `adapter.consumer_workflow` drives the consumer flow: resolve,
+  bind, compare, selective read, admitted effects, verification, qualification, re-resolution
+  and acceptance of the bound version. `adapter.host_contract` drives the refusals:
+  undeclared operation, untrusted digest, classified failure, conflict, unknown outcome
+  without retry, reconcile and idempotent resend. Both run in-process and against the daemon.
 
-- The §11.2 capability declarations are not a manifest field: resolve-to-immutable,
-  independently verifiable identities, compare without materialization, streaming bounds,
-  conditional publish and idempotency, conflict-evaluation quality.
-- The Calve consumer-contract fixture (owner's choice under §11.3) is not yet written. It is
-  domain-neutral: no Git dependency and no Calve-specific fields.
+## Not decided here
+
+- Conflict-evaluation quality (§11.2) is not a contract operation. `compare` reports
+  differences and makes no claim about mergeability.
+- A fixture in this repository is not evidence that an external consumer works. Integration
+  of the real consumer is tracked outside this repository.
