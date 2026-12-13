@@ -27,7 +27,15 @@ use openaevc_testkit::Extensions;
 const BIN: &str = env!("CARGO_BIN_EXE_openaevcd");
 /// The commit the `v0.1.0` tag names; the extraction is refused if the tag moved.
 const V010_COMMIT: &str = "5720d3ec15bee6c49630b2cec5a21afd357dedf8";
-/// v0.1.0's own `scripts/install-conformance-extensions.sh` mode list.
+/// The v0.1.x release tags whose frozen daemons are checked for downgrade refusal, with the
+/// commits they must name.
+const RELEASES: &[(&str, &str)] = &[
+    ("v0.1.0", V010_COMMIT),
+    ("v0.1.1", "944a9fb9debc90c58a509c1c08730cfcf8147014"),
+    ("v0.1.2", "a71d35d3ae39786ae99f57d7c51fcb0fade27acc"),
+];
+/// v0.1.0's own `scripts/install-conformance-extensions.sh` mode list (unchanged in v0.1.1
+/// and v0.1.2).
 const V010_FIXTURE_MODES: &[&str] = &[
     "well-behaved",
     "undeclared-resource",
@@ -75,60 +83,64 @@ fn ok(cmd: &mut Command, what: &str) -> String {
 /// The frozen v0.1.0 tree: `(src, bin dir)`, extracted and built once per test process.
 fn frozen() -> &'static (PathBuf, PathBuf) {
     static F: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
-    F.get_or_init(|| {
-        let root = repo();
-        let dir = root.join("target/compat-v0.1.0");
-        let src = dir.join("src");
-        let marker = src.join(".openaevc-v010-commit");
-        if std::fs::read_to_string(&marker).ok().as_deref() != Some(V010_COMMIT) {
-            let tag = ok(
-                Command::new("git")
-                    .current_dir(&root)
-                    .args(["rev-parse", "v0.1.0^{commit}"]),
-                "git rev-parse v0.1.0",
-            );
-            assert_eq!(tag.trim(), V010_COMMIT, "the v0.1.0 tag moved");
-            let _ = std::fs::remove_dir_all(&src);
-            std::fs::create_dir_all(&src).unwrap();
-            let tar = dir.join("v0.1.0.tar");
-            ok(
-                Command::new("git")
-                    .current_dir(&root)
-                    .args(["archive", "--output"])
-                    .arg(&tar)
-                    .arg("v0.1.0"),
-                "git archive v0.1.0",
-            );
-            ok(
-                Command::new("tar").arg("-xf").arg(&tar).arg("-C").arg(&src),
-                "extract v0.1.0",
-            );
-            std::fs::write(&marker, V010_COMMIT).unwrap();
-        }
-        // Its own lockfile and toolchain file; nothing from this workspace leaks in.
-        let mut build = Command::new("cargo");
-        build
-            .current_dir(&src)
-            .env_remove("RUSTUP_TOOLCHAIN")
-            .env_remove("RUSTFLAGS")
-            .env_remove("CARGO_ENCODED_RUSTFLAGS")
-            .env("CARGO_TARGET_DIR", dir.join("target"))
-            .args([
-                "build",
-                "-q",
-                "--locked",
-                "-p",
-                "openaevc-conformance-cli",
-                "-p",
-                "openaevc-ext-reference-kv",
-                "-p",
-                "openaevc-ext-reference-null",
-                "-p",
-                "openaevc-ext-conformance-fixtures",
-            ]);
-        ok(&mut build, "build the frozen v0.1.0 clients");
-        (src, dir.join("target/debug"))
-    })
+    F.get_or_init(|| frozen_at("v0.1.0", V010_COMMIT))
+}
+
+/// The frozen tree of release `tag`, which must name `commit`: `(src, bin dir)`. Extracted once
+/// (a marker records the commit) and built from its own lockfile and toolchain file.
+fn frozen_at(tag: &str, commit: &str) -> (PathBuf, PathBuf) {
+    let root = repo();
+    let dir = root.join(format!("target/compat-{tag}"));
+    let src = dir.join("src");
+    let marker = src.join(".openaevc-frozen-commit");
+    if std::fs::read_to_string(&marker).ok().as_deref() != Some(commit) {
+        let named = ok(
+            Command::new("git")
+                .current_dir(&root)
+                .args(["rev-parse", &format!("{tag}^{{commit}}")]),
+            "git rev-parse",
+        );
+        assert_eq!(named.trim(), commit, "the {tag} tag moved");
+        let _ = std::fs::remove_dir_all(&src);
+        std::fs::create_dir_all(&src).unwrap();
+        let tar = dir.join(format!("{tag}.tar"));
+        ok(
+            Command::new("git")
+                .current_dir(&root)
+                .args(["archive", "--output"])
+                .arg(&tar)
+                .arg(tag),
+            "git archive",
+        );
+        ok(
+            Command::new("tar").arg("-xf").arg(&tar).arg("-C").arg(&src),
+            "extract the frozen tree",
+        );
+        std::fs::write(&marker, commit).unwrap();
+    }
+    // Its own lockfile and toolchain file; nothing from this workspace leaks in.
+    let mut build = Command::new("cargo");
+    build
+        .current_dir(&src)
+        .env_remove("RUSTUP_TOOLCHAIN")
+        .env_remove("RUSTFLAGS")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .env("CARGO_TARGET_DIR", dir.join("target"))
+        .args([
+            "build",
+            "-q",
+            "--locked",
+            "-p",
+            "openaevc-conformance-cli",
+            "-p",
+            "openaevc-ext-reference-kv",
+            "-p",
+            "openaevc-ext-reference-null",
+            "-p",
+            "openaevc-ext-conformance-fixtures",
+        ]);
+    ok(&mut build, &format!("build the frozen {tag} clients"));
+    (src, dir.join("target/debug"))
 }
 
 fn bubblewrap() -> Option<PathBuf> {
@@ -471,11 +483,72 @@ const EXPECTED_DIFFERENCES: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// The v0.1.2 suite against the v0.2 daemon. The D5 differences are gone: v0.1.2's
+/// reference-kv and probe fixture emit facts inside their own namespace. So `verification.results`
+/// and `extension.environment` now get as far as reading a host-run verification result back,
+/// which carries invocation provenance (D4). That makes it a protocol-0.2 object, refused to a
+/// 0.1 request like evidence and evaluation results (COMPATIBILITY.md, "Reading back a
+/// verification or evaluation result").
+const V012_EXPECTED_DIFFERENCES: &[(&str, &str, &str)] = &[
+    (
+        "evidence.binding",
+        "cannot be represented under protocol 0.1.0",
+        "AEVC-VER-0005/0007, as for v0.1.0",
+    ),
+    (
+        "verification.results",
+        "cannot be represented under protocol 0.1.0",
+        "AEVC-VER-0005/0007: a host-run verification result records its invocation provenance (D4)",
+    ),
+    (
+        "evaluation.results",
+        "cannot be represented under protocol 0.1.0",
+        "AEVC-VER-0005/0007, as for v0.1.0",
+    ),
+    (
+        "extension.environment",
+        "cannot be represented under protocol 0.1.0",
+        "AEVC-VER-0005/0007: the probe's verification result, as for verification.results",
+    ),
+];
+
 /// The frozen v0.1.0 conformance runner (v0.1 Rust SDK) drives the v0.2 daemon, including its
 /// restart and tamper cases, with the v0.1.0 extension artifacts on a confined host.
 #[test]
 fn ma_28_frozen_v01_conformance_suite_against_the_v02_daemon() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    frozen_suite("v0.1.0", frozen(), EXPECTED_DIFFERENCES);
+}
+
+/// The same with the v0.1.2 runner and extension artifacts. The suite, runner, SDK and
+/// extension sources of v0.1.1 and v0.1.2 are identical (checked below; v0.1.2 changed only
+/// the runtime library's verification), so this run stands for both patch releases' clients.
+#[test]
+fn frozen_v012_conformance_suite_against_the_v02_daemon() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let clients = [
+        "crates/openaevc-conformance",
+        "bins/openaevc-conformance",
+        "sdk/rust/src",
+        "sdk/python/openaevc",
+        "sdk/typescript/src",
+        "sdk/go",
+        "extensions",
+    ];
+    let same = Command::new("git")
+        .current_dir(repo())
+        .args(["diff", "--quiet", "v0.1.1", "v0.1.2", "--"])
+        .args(clients)
+        .status()
+        .unwrap();
+    assert!(same.success(), "v0.1.1 and v0.1.2 client sources differ");
+    let f = frozen_at("v0.1.2", RELEASES[2].1);
+    frozen_suite("v0.1.2", &f, V012_EXPECTED_DIFFERENCES);
+}
+
+/// Runs the frozen `tag` conformance runner, FULL profile, remote target with restart control,
+/// against the v0.2 daemon; every outcome is PASSED except the classified `expected` ones.
+fn frozen_suite(tag: &str, frozen: &(PathBuf, PathBuf), expected: &[(&str, &str, &str)]) {
     let Some(bwrap) = bubblewrap() else {
         assert!(
             allow_missing(),
@@ -483,7 +556,7 @@ fn ma_28_frozen_v01_conformance_suite_against_the_v02_daemon() {
         );
         return;
     };
-    let (_, bin) = frozen();
+    let (_, bin) = frozen;
     let ext = tempfile::tempdir().unwrap();
     for name in ["openaevc-ext-reference-kv", "openaevc-ext-reference-null"] {
         std::fs::copy(bin.join(name), ext.path().join(name)).unwrap();
@@ -523,17 +596,23 @@ fn ma_28_frozen_v01_conformance_suite_against_the_v02_daemon() {
         if let Some(d) = std::env::var_os("OPENAEVC_DAEMON_LOG_DIR") {
             let d = std::path::PathBuf::from(d);
             std::fs::create_dir_all(&d).unwrap();
-            std::fs::write(d.join("ma28-frozen-runner.stderr"), &out.stderr).unwrap();
+            std::fs::write(
+                d.join(format!("ma28-frozen-{tag}-runner.stderr")),
+                &out.stderr,
+            )
+            .unwrap();
         }
         serde_json::from_slice(&std::fs::read(&report).expect("frozen runner wrote its report"))
             .unwrap()
     };
     let r = run(None);
-    assert_eq!(r["conformance_version"], "0.1.0", "the frozen suite ran");
-    let expected: BTreeMap<&str, &str> = EXPECTED_DIFFERENCES
-        .iter()
-        .map(|(id, text, _)| (*id, *text))
-        .collect();
+    assert_eq!(
+        r["conformance_version"], "0.1.0",
+        "the frozen {tag} suite ran"
+    );
+    let differences = expected.len();
+    let expected: BTreeMap<&str, &str> =
+        expected.iter().map(|(id, text, _)| (*id, *text)).collect();
     // No automatic rerun: a failure of any case is reported as it happened. The frozen suite's
     // known `full.recovery` timing family (open, host-latency related) fails this
     // test when it occurs; the frozen client is not changed.
@@ -550,32 +629,28 @@ fn ma_28_frozen_v01_conformance_suite_against_the_v02_daemon() {
     }
     assert!(
         unexpected.is_empty(),
-        "unclassified outcomes:\n{}",
+        "{tag}: unclassified outcomes:\n{}",
         unexpected.join("\n")
     );
     let failed = r["failed"].as_u64().unwrap();
-    assert_eq!(failed as usize, EXPECTED_DIFFERENCES.len());
+    assert_eq!(failed as usize, differences, "{tag}");
     assert_eq!(r["skipped"], 0);
     assert_eq!(r["not_exercised"], 0);
 }
 
-/// The frozen v0.1.0 daemon, built on demand in the frozen tree (its own lockfile).
-fn frozen_daemon() -> PathBuf {
-    static D: OnceLock<PathBuf> = OnceLock::new();
-    D.get_or_init(|| {
-        let (src, bin) = frozen();
-        let mut build = Command::new("cargo");
-        build
-            .current_dir(src)
-            .env_remove("RUSTUP_TOOLCHAIN")
-            .env_remove("RUSTFLAGS")
-            .env_remove("CARGO_ENCODED_RUSTFLAGS")
-            .env("CARGO_TARGET_DIR", bin.parent().unwrap())
-            .args(["build", "-q", "--locked", "-p", "openaevcd"]);
-        ok(&mut build, "build the frozen v0.1.0 daemon");
-        bin.join("openaevcd")
-    })
-    .clone()
+/// The frozen daemon of release `tag`, built in its frozen tree (its own lockfile).
+fn frozen_daemon(tag: &str, commit: &str) -> PathBuf {
+    let (src, bin) = frozen_at(tag, commit);
+    let mut build = Command::new("cargo");
+    build
+        .current_dir(&src)
+        .env_remove("RUSTUP_TOOLCHAIN")
+        .env_remove("RUSTFLAGS")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .env("CARGO_TARGET_DIR", bin.parent().unwrap())
+        .args(["build", "-q", "--locked", "-p", "openaevcd"]);
+    ok(&mut build, &format!("build the frozen {tag} daemon"));
+    bin.join("openaevcd")
 }
 
 fn copy_root(from: &Path, to: &Path) {
@@ -657,13 +732,17 @@ fn stop(mut child: Child) {
     let _ = child.wait();
 }
 
-/// Scenario T (plan §16.5), negative part: the frozen v0.1.0 daemon refuses a v0.1 root once
-/// it has been upgraded (paged genesis) and served by v0.2. The control first shows the same
-/// frozen binary serving an unmigrated copy of that root, so the refusal is about the upgrade.
+/// Scenario T (plan §16.5), negative part, and downgrade protection for every v0.1.x
+/// release: each frozen daemon (v0.1.0, v0.1.1, v0.1.2) refuses a v0.1 root once it has been
+/// upgraded (paged genesis) and served by v0.2. The control first shows the same frozen
+/// binaries serving an unmigrated copy of that root, so the refusal is about the upgrade.
 #[test]
 fn scenario_t_the_frozen_v01_daemon_refuses_an_upgraded_root() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let v01 = frozen_daemon();
+    let daemons: Vec<(&str, PathBuf)> = RELEASES
+        .iter()
+        .map(|(tag, commit)| (*tag, frozen_daemon(tag, commit)))
+        .collect();
     let fixture = repo().join("fixtures/data-roots/v0.1.0/populated");
     let dir = tempfile::tempdir().unwrap();
 
@@ -675,19 +754,31 @@ fn scenario_t_the_frozen_v01_daemon_refuses_an_upgraded_root() {
     copy_root(&fixture, &control);
     copy_root(&fixture, &upgraded);
     copy_root(&fixture, &backup);
-    let cfg = config_for(&v01, &dir.path().join("cfg-control"), &control);
-    let key = dir.path().join("cfg-control/throwaway/runtime-key");
+    let cfgs: Vec<PathBuf> = daemons
+        .iter()
+        .map(|(tag, d)| config_for(d, &dir.path().join(format!("cfg-control-{tag}")), &control))
+        .collect();
+    let key = dir.path().join("cfg-control-v0.1.0/throwaway/runtime-key");
     copy_root(&key, &control.join("runtime-key"));
     copy_root(&key, &upgraded.join("runtime-key"));
-    stop(try_run(&v01, &cfg).expect("the frozen v0.1.0 daemon serves the v0.1 root"));
+    for ((tag, d), cfg) in daemons.iter().zip(&cfgs) {
+        stop(
+            try_run(d, cfg)
+                .unwrap_or_else(|e| panic!("the frozen {tag} daemon serves the v0.1 root: {e}")),
+        );
+    }
     // Read-only v0.2 use (open, migration planning) does not mark the root (ADR 0038), so the
-    // frozen binary still serves it.
+    // frozen binaries still serve it.
     {
         let s = openaevc::store::SqliteStore::open(&control, Default::default()).unwrap();
         assert!(!openaevc::store::genesis::pending(&s).unwrap().is_empty());
         assert_eq!(s.schema_version(), 1);
     }
-    stop(try_run(&v01, &cfg).expect("the frozen v0.1.0 daemon serves a root v0.2 only read"));
+    for ((tag, d), cfg) in daemons.iter().zip(&cfgs) {
+        stop(try_run(d, cfg).unwrap_or_else(|e| {
+            panic!("the frozen {tag} daemon serves a root v0.2 only read: {e}")
+        }));
+    }
     {
         use openaevc::store::genesis;
         let s = openaevc::store::SqliteStore::open(&upgraded, Default::default()).unwrap();
@@ -705,12 +796,24 @@ fn scenario_t_the_frozen_v01_daemon_refuses_an_upgraded_root() {
     let cfg = config_for(Path::new(BIN), &dir.path().join("cfg-v02"), &upgraded);
     stop(try_run(Path::new(BIN), &cfg).expect("the v0.2 daemon serves the upgraded root"));
 
-    let cfg = config_for(&v01, &dir.path().join("cfg-v01"), &upgraded);
-    match try_run(&v01, &cfg) {
-        Ok(child) => {
-            stop(child);
-            panic!("the frozen v0.1.0 daemon served the upgraded root");
+    for (tag, d) in &daemons {
+        let cfg = config_for(
+            d,
+            &dir.path().join(format!("cfg-upgraded-{tag}")),
+            &upgraded,
+        );
+        match try_run(d, &cfg) {
+            Ok(child) => {
+                stop(child);
+                panic!("the frozen {tag} daemon served the upgraded root");
+            }
+            Err(out) => {
+                assert!(
+                    out.contains("refusing to downgrade"),
+                    "the frozen {tag} daemon failed for another reason: {out}"
+                );
+                println!("frozen {tag} daemon refused the upgraded root: {out}");
+            }
         }
-        Err(out) => println!("frozen v0.1.0 daemon refused the upgraded root: {out}"),
     }
 }

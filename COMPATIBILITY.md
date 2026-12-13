@@ -164,6 +164,38 @@ Immutable objects are never reinterpreted: an incompatible object change introdu
   command, query or manifest field. Adapters are extensions declaring operations under
   `org.openaevc.adapter`. An extension that declares none is unaffected.
 
+### Cross-version matrix (v0.1.0, v0.1.1, v0.1.2 → v0.2.0)
+
+v0.1.1 and v0.1.2 have the same protocol (0.1.0), extension contract and data-root schema (1) as
+v0.1.0. Their conformance suite, runner, SDK and extension sources are byte-identical to each
+other (the frozen-suite test checks this), so one frozen v0.1.2 client run stands for both.
+
+| Area | Evidence | Result |
+|---|---|---|
+| Wire protocol negotiation; 0.1 requests keep 0.1 meaning | `core.versioning`, `core.version_0_1_requests`; frozen v0.1.0 and v0.1.2 suites | tested |
+| Content-determined object versions; no omitted or re-stamped security field | `core.version_stamp`, `compat.version_security_fields` | tested |
+| Historical canonical bytes and signatures | golden fixtures (v0.1 goldens byte-identical), `compat_tables` | tested |
+| Frozen clients against the v0.2 daemon | `compat_v01_clients`: v0.1.0 SDK flows; v0.1.0 and v0.1.2 FULL suites, remote | explicit refusals only, as classified below. Both suites still hit the open transport-timeout family on loaded hosts |
+| v0.1.x data roots: read-only access, schema 2 on the first v0.2 write | `storage.rs`, `compat_v01_roots` (including the genuine `oversized-result` root) | tested |
+| Downgrade protection | Scenario T: the v0.1.0, v0.1.1 and v0.1.2 daemons each refuse a root v0.2 upgraded ("refusing to downgrade") and serve it before the upgrade | tested for all three |
+| Historical migration | `genesis_migration.rs`, Scenario T | tested |
+| D5/D6 hardening and `FACT_LIMIT_EXCEEDED` | frozen v0.1.0 suite (D5 refusals of `kv.count`/`fixture.probe.*`), `full.fail_closed_authority`, `promotion.rs` stored-result-limit tests | tested |
+| Rust API compatibility wrappers | deprecated `AuthorityView::try_*` and `normalize_owned` tests over the one v0.2 implementation | tested |
+
+Explicit incompatibilities (intended, not regressions). These are the frozen-suite outcomes the
+test accepts:
+
+- v0.1.0 suite: `lifecycle.reopen_invalidates`, `verification.results` and `extension.environment`.
+  v0.1.0's reference-kv and probe fixture emit facts outside their namespace, and D5 refuses
+  them. `evidence.binding` and `evaluation.results`: protocol-0.2 objects refused to a 0.1
+  request.
+- v0.1.2 suite: no D5 refusal (its fixtures emit namespaced facts). `evidence.binding`,
+  `verification.results`, `evaluation.results` and `extension.environment` are refused because
+  they read back a protocol-0.2 object (evidence origin; invocation provenance).
+
+A v0.1 client cannot read v0.2-only objects; it gets `PROTOCOL_VERSION_UNSUPPORTED`, never a
+silently downgraded object.
+
 ### Integrator requirements for v0.2 (SDKs, Calve)
 
 - **Unconfined approval.** On a host whose runner is `unconfined-native`, pass the approval with
