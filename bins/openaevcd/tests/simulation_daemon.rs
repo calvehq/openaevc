@@ -101,8 +101,11 @@ struct Cfg {
 struct Space {
     ns: Ns,
     actors: Vec<Member>,
-    /// Per model grant (parallel to `Model::grants`): its ID.
-    grants: Vec<GrantId>,
+    /// Per model grant (parallel to `Model::grants`): its ID, digest and real expiry.
+    grants: Vec<(GrantId, Digest, Timestamp)>,
+    /// Model principal index → principal: the KEY members, then (with `act_as`) the ACTOR
+    /// principal each acts as.
+    pids: Vec<PrincipalId>,
     state: Vec<ActorState>,
     model: Model,
     accepted: Vec<(Value, Digest)>,
@@ -131,6 +134,12 @@ impl DaemonSim {
     }
 
     fn build(actors: usize, spaces: usize, full: bool) -> Self {
+        Self::build_with(actors, spaces, full, false)
+    }
+
+    /// `act_as`: each KEY member acts as a linked ACTOR principal, which holds only what is
+    /// delegated to it (the in-process simulator's `Sim::with_act_as`).
+    fn build_with(actors: usize, spaces: usize, full: bool, act_as: bool) -> Self {
         let ext = Extensions::install();
         let dir = tempfile::tempdir().unwrap();
         let (config, admin, data) = (
@@ -220,11 +229,33 @@ impl DaemonSim {
                 let (mut members, mut grants) = (vec![], vec![]);
                 for a in 0..actors {
                     let m = cx.member(&ns).await.unwrap();
-                    let (g, _) = cx.grant(&ns, m.id, sim::ACTIONS).await.unwrap();
+                    let body = cx.grant_body(ns.id, ns.root_id, m.id, sim::ACTIONS, None, 2);
+                    let (id, expires) = (body.id, body.expires_at);
+                    let d = ns.root.issue_grant(body).await.unwrap();
                     members.push(m);
-                    grants.push(g);
+                    grants.push((id, d, expires));
                     if full {
                         model.issue_root(a);
+                    }
+                }
+                let mut pids: Vec<PrincipalId> = members.iter().map(|m| m.id).collect();
+                if act_as {
+                    model.linked = vec![None; actors];
+                    for (a, member) in members.iter().enumerate() {
+                        let p = NewPrincipal {
+                            kind: PrincipalKind::Actor,
+                            public_key: None,
+                            linked_to: Some(member.id),
+                            attributes: BTreeMap::new(),
+                        };
+                        let r = ns
+                            .root
+                            .command(Command::RegisterPrincipal { principal: p })
+                            .await
+                            .unwrap();
+                        pids.push(r.result.id.unwrap().parse().unwrap());
+                        model.linked.push(Some(a));
+                        model.acts_as.push(Some(actors + a));
                     }
                 }
                 out.push(Space {
@@ -232,6 +263,7 @@ impl DaemonSim {
                     state: vec![ActorState::default(); members.len()],
                     actors: members,
                     grants,
+                    pids,
                     model,
                     accepted: vec![],
                 });
@@ -265,8 +297,12 @@ impl DaemonSim {
         }
     }
 
-    /// The command for `op` in space `i`, and the ID of a grant it issues.
-    fn command(&self, i: usize, op: &Op) -> Result<(Command, Option<GrantId>), String> {
+    /// The command for `op` in space `i`, and the ID and expiry of a grant it issues.
+    fn command(
+        &self,
+        i: usize,
+        op: &Op,
+    ) -> Result<(Command, Option<(GrantId, Timestamp)>), String> {
         let sp = &self.sp[i];
         let m = &sp.model;
         let baseline = |b: usize| Some(BaselineContext::Baseline(m.baseline_ids[b]));
@@ -323,7 +359,7 @@ impl DaemonSim {
             ),
             Op::Revoke { actor } => (
                 Command::RevokeCapabilityGrant {
-                    grant: sp.grants[m.current[*actor].ok_or("no current grant")?],
+                    grant: sp.grants[m.current[*actor].ok_or("no current grant")?].0,
                     reason: None,
                 },
                 None,
@@ -337,11 +373,58 @@ impl DaemonSim {
                     None,
                     2,
                 );
-                let id = body.id;
+                let (id, expires) = (body.id, body.expires_at);
                 let grant = openaevc::authority::sign_grant(body, sp.ns.root_key.as_ref())
                     .map_err(|e| e.to_string())?;
-                (Command::IssueCapabilityGrant { grant }, Some(id))
+                (Command::IssueCapabilityGrant { grant }, Some((id, expires)))
             }
+            // Issued by the KEY principal itself. Real time runs here: a child the model holds
+            // within its parent is bounded by the parent's real expiry (both were set on real
+            // time, the parent first); any other child keeps `now + ttl`, so an outliving
+            // child stays invalid.
+            Op::Delegate {
+                from,
+                parent,
+                to,
+                actions,
+                depth,
+                ttl,
+                packs,
+            } => {
+                let (_, parent_digest, parent_expires) = sp.grants[*parent];
+                let mut body = self.cx.grant_body(
+                    sp.ns.id,
+                    sp.actors[*from].id,
+                    sp.pids[*to],
+                    &actions.iter().map(String::as_str).collect::<Vec<_>>(),
+                    Some(parent_digest),
+                    *depth,
+                );
+                let wanted = self.cx.target.now().plus_millis(*ttl as u64);
+                body.expires_at = if wanted > parent_expires && m.delegation_valid(op) {
+                    parent_expires
+                } else {
+                    wanted
+                };
+                if let Some(ps) = packs {
+                    let mut ids: Vec<String> = ps.iter().map(|p| p.to_string()).collect();
+                    ids.sort();
+                    ids.dedup();
+                    body.constraints
+                        .insert("aevc.packs".to_string(), serde_json::json!(ids));
+                }
+                let (id, expires) = (body.id, body.expires_at);
+                let grant = openaevc::authority::sign_grant(body, sp.actors[*from].key.as_ref())
+                    .map_err(|e| e.to_string())?;
+                (Command::IssueCapabilityGrant { grant }, Some((id, expires)))
+            }
+            Op::RevokeGrant { grant, .. } => (
+                Command::RevokeCapabilityGrant {
+                    grant: sp.grants[*grant].0,
+                    reason: None,
+                },
+                None,
+            ),
             Op::Verify { pack, g, rerun, .. } | Op::Partial { pack, g, rerun, .. } => {
                 let mut cmd = sim::command_with(op, |_, _, _| unreachable!());
                 if *rerun {
@@ -381,12 +464,25 @@ impl DaemonSim {
     /// The signed envelope: root commands by the Namespace root, the rest by the actor.
     fn envelope(&self, i: usize, actor: usize, cmd: Command, op: &Op) -> Result<Value, String> {
         let sp = &self.sp[i];
-        let (key, id) = if sim::is_root(op) {
-            (&sp.ns.root_key, sp.ns.root_id)
-        } else {
-            (&sp.actors[actor].key, sp.actors[actor].id)
+        // A grant is issued and revoked by the KEY principal itself, never via `act_as`.
+        let (key, id, act_as) = match op {
+            _ if sim::is_root(op) => (&sp.ns.root_key, sp.ns.root_id, None),
+            Op::Delegate { from: a, .. } | Op::RevokeGrant { by: a, .. } => {
+                (&sp.actors[*a].key, sp.actors[*a].id, None)
+            }
+            _ => (
+                &sp.actors[actor].key,
+                sp.actors[actor].id,
+                sp.model
+                    .acts_as
+                    .get(actor)
+                    .copied()
+                    .flatten()
+                    .map(|p| sp.pids[p]),
+            ),
         };
-        self.cx.envelope_value(key, id, Some(sp.ns.id), cmd)
+        self.cx
+            .envelope_value_as(key, id, Some(sp.ns.id), act_as, cmd)
     }
 
     fn send(&self, env: Value) -> Result<CommandReceipt, ProtocolError> {
@@ -496,8 +592,9 @@ impl DaemonSim {
                 sp.model
                     .apply_by(issuer, &op, &r)
                     .map_err(|e| format!("step {n}: {e}"))?;
-                if let Some(g) = new_grant {
-                    sp.grants.push(g);
+                if let Some((g, expires)) = new_grant {
+                    let d = r.result.digest.ok_or("a grant receipt names its digest")?;
+                    sp.grants.push((g, d, expires));
                 }
                 if !sim::is_root(&op) {
                     sp.state[actor].after_accept(&sp.model, &op, &r);
@@ -558,7 +655,11 @@ impl DaemonSim {
             let mut op = sim::choose_ext(&sp.model, &sp.state[a], rng, cfg.max_packs);
             if matches!(
                 op,
-                Op::Advance { .. } | Op::Regrant { .. } | Op::Verify { .. } | Op::Partial { .. }
+                Op::Advance { .. }
+                    | Op::Regrant { .. }
+                    | Op::Delegate { .. }
+                    | Op::Verify { .. }
+                    | Op::Partial { .. }
             ) {
                 op = sim::choose(&sp.model, &sp.state[a], rng, cfg.max_packs);
             }
@@ -780,6 +881,25 @@ impl DaemonSim {
                     Op::Advance { .. } => {
                         sim::choose(&sp.model, &sp.state[a], &mut rng, cfg.max_packs)
                     }
+                    // Real time must not expire a delegated grant during a run, as for leases:
+                    // the randomized model's clock never moves here.
+                    Op::Delegate {
+                        from,
+                        parent,
+                        to,
+                        actions,
+                        depth,
+                        packs,
+                        ..
+                    } => Op::Delegate {
+                        from,
+                        parent,
+                        to,
+                        actions,
+                        depth,
+                        ttl: 3_600_001,
+                        packs,
+                    },
                     op => op,
                 }
             } else {
@@ -1131,4 +1251,228 @@ fn daemon_full_model_randomized_with_bursts_and_kills() {
         totals.bursts > 0 && totals.kills_in_flight > 0,
         "bursts and kills exercised"
     );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn delegate(
+    from: usize,
+    parent: usize,
+    to: usize,
+    actions: &[&str],
+    depth: u32,
+    ttl: i64,
+    packs: Option<Vec<PackId>>,
+) -> Op {
+    Op::Delegate {
+        from,
+        parent,
+        to,
+        actions: actions.iter().map(|a| a.to_string()).collect(),
+        depth,
+        ttl,
+        packs,
+    }
+}
+
+/// Delegated authority over the transport, on real time (the in-process step-7h phase-1
+/// rules): KEY members a0, a1 act as ACTOR principals p2, p3, which hold only what is delegated.
+/// Delegation, attenuation, depth, pack scope, issue-time refusals, real-time grant expiry,
+/// issuer-only revocation, revocation of an admitted effect's chain (refused at seal) and
+/// transitive revocation. Expected outcomes are written by hand from spec/capabilities.md and
+/// changepack.md, and the model must agree before each command runs.
+#[test]
+fn daemon_model_agrees_on_delegation_pack_scope_and_expiry() {
+    use ErrorCode::*;
+    let mut s = DaemonSim::build_with(2, 2, true, true);
+    let cfg = Cfg {
+        actors: 2,
+        steps: 0,
+        max_packs: 2,
+        kill_between_pct: 0,
+        kill_in_flight_pct: 0,
+        burst_pct: 0,
+    };
+    let mut rng = Rng::new(0);
+    let mut run = |s: &mut DaemonSim, i: usize, a: usize, op: Op, expected: Expect| {
+        assert_eq!(
+            s.predict(i, a, &op),
+            expected,
+            "model vs hand-written rule: N{i} {op:?}"
+        );
+        s.step_in(i, &mut rng, a, op, &cfg)
+            .unwrap_or_else(|e| panic!("{e}\n{}", s.trace));
+    };
+    let hour = 3_600_001;
+    let worker: &[&str] = &[
+        "changepack.create",
+        "changepack.mutate",
+        "execution.start",
+        "kv.write",
+        "changepack.seal",
+    ];
+    let main = &[
+        "changepack.*",
+        "execution.start",
+        "kv.write",
+        "verification.run",
+    ];
+
+    // AEVC-AUTH-0002/0003: authorization is evaluated for p2, which holds nothing.
+    run(&mut s, 0, 0, Op::Create, Err(Forbidden));
+    run(&mut s, 0, 0, delegate(0, 0, 2, main, 1, hour, None), Ok(()));
+    run(&mut s, 0, 0, Op::Create, Ok(()));
+    let p0 = s.sp[0].model.packs[0].0;
+    // AEVC-CAP-0009: p3's grant is constrained to P0; a check naming no pack is refused.
+    run(
+        &mut s,
+        0,
+        1,
+        delegate(1, 1, 3, worker, 0, hour, Some(vec![p0])),
+        Ok(()),
+    );
+    run(&mut s, 0, 1, Op::Create, Err(Forbidden));
+    run(&mut s, 0, 1, Op::AddWork { pack: p0, eg: 1 }, Ok(()));
+    run(&mut s, 0, 0, Op::Create, Ok(()));
+    let p1 = s.sp[0].model.packs[1].0;
+    run(
+        &mut s,
+        0,
+        1,
+        Op::AddWork { pack: p1, eg: 1 },
+        Err(Forbidden),
+    );
+
+    // AEVC-CAP-0003/0012: a child that out-depths or outlives its parent, widens its actions,
+    // or whose parent is not the issuer's, is FORBIDDEN.
+    for op in [
+        delegate(0, 0, 2, &["kv.write"], 2, 6_001, None),
+        delegate(0, 0, 2, &["kv.write"], 1, sim::ROOT_GRANT_MS + 3, None),
+        delegate(0, 0, 2, &["quarantine.manage"], 1, 6_001, None),
+        delegate(0, 1, 2, &["kv.write"], 1, 6_001, None),
+    ] {
+        run(&mut s, 0, 0, op, Err(Forbidden));
+    }
+
+    // AEVC-CAP-0001 on real time, in the second Namespace (p2 there holds nothing else): a
+    // grant past its expires_at fails with CAPABILITY_EXPIRED. The model's clock moves by the
+    // real wait; the daemon model has no leases, so nothing else depends on it.
+    run(
+        &mut s,
+        1,
+        0,
+        delegate(0, 0, 2, main, 1, 6_001, None),
+        Ok(()),
+    );
+    run(&mut s, 1, 0, Op::Create, Ok(()));
+    std::thread::sleep(Duration::from_millis(7_500));
+    s.sp[1].model.advance(7_500);
+    run(&mut s, 1, 0, Op::Create, Err(CapabilityExpired));
+
+    // An effect admitted under p3's grant, which its issuer then revokes.
+    let g = s.sp[0].model.pack(p0).generation;
+    let wu = s.sp[0].state[1].wu.expect("work unit").1;
+    run(
+        &mut s,
+        0,
+        1,
+        Op::Start {
+            pack: p0,
+            wu,
+            eg: g,
+        },
+        Ok(()),
+    );
+    let (x, l) = s.sp[0].state[1].exec.expect("execution");
+    run(
+        &mut s,
+        0,
+        1,
+        Op::Submit {
+            exec: x,
+            lease: l,
+            key: "a".into(),
+            value: Some("1".into()),
+        },
+        Ok(()),
+    );
+    run(&mut s, 0, 1, Op::Complete { exec: x, lease: l }, Ok(()));
+    let g3 = s.sp[0].model.grants.len() - 1;
+    // AEVC-CAP-0005: only the issuer (or a root) revokes.
+    run(
+        &mut s,
+        0,
+        0,
+        Op::RevokeGrant { by: 0, grant: g3 },
+        Err(Forbidden),
+    );
+    run(&mut s, 0, 1, Op::RevokeGrant { by: 1, grant: g3 }, Ok(()));
+    // AEVC-LIFE-0008: the effect's recorded chain holds a revoked grant; P0 stays OPEN.
+    let g = s.sp[0].model.pack(p0).generation;
+    run(
+        &mut s,
+        0,
+        0,
+        Op::Seal { pack: p0, eg: g },
+        Err(CapabilityRevoked),
+    );
+    assert_eq!(s.sp[0].model.pack(p0).state, PackState::Open);
+
+    // Transitive revocation: the root revokes G0, so p2's G2 fails too; a new root grant for
+    // the KEY principal does not revive the delegation under the old one.
+    run(&mut s, 0, 0, Op::Revoke { actor: 0 }, Ok(()));
+    run(&mut s, 0, 0, Op::Create, Err(CapabilityRevoked));
+    run(&mut s, 0, 0, Op::Regrant { actor: 0 }, Ok(()));
+    let g5 = s.sp[0].model.grants.len() - 1;
+    run(&mut s, 0, 0, Op::Create, Err(CapabilityRevoked));
+    run(
+        &mut s,
+        0,
+        0,
+        delegate(0, g5, 2, main, 1, hour, None),
+        Ok(()),
+    );
+    run(&mut s, 0, 0, Op::AddWork { pack: p1, eg: 1 }, Ok(()));
+    s.compare().unwrap_or_else(|e| panic!("{e}\n{}", s.trace));
+}
+
+/// The full randomized model with `act_as`: delegations (pack-scoped or not), grant
+/// revocations by issuers and roots, and every actor command authorized for a delegated ACTOR
+/// principal, interleaved with bursts and kills on the real daemon.
+#[test]
+fn daemon_full_model_randomized_with_delegation() {
+    let cfg = Cfg {
+        actors: 2,
+        steps: 50,
+        max_packs: 3,
+        kill_between_pct: 4,
+        kill_in_flight_pct: 10,
+        burst_pct: 12,
+    };
+    let mut totals = Stats::default();
+    let mut delegations = 0;
+    for seed in seeds(2) {
+        let mut s = DaemonSim::build_with(cfg.actors, 1, true, true);
+        match s.run(seed, &cfg) {
+            Ok(st) => {
+                println!("seed {seed:#x}: {st:?}");
+                totals.add(&st);
+                delegations += s.sp[0]
+                    .model
+                    .grants
+                    .iter()
+                    .filter(|g| g.issuer.is_some())
+                    .count();
+                if std::env::var("AEVC_DAEMON_SIM_SEED").is_ok() {
+                    println!("{}", s.trace);
+                }
+            }
+            Err(e) => {
+                let path = sim::persist_failure("daemon-delegation", seed, &e, &s.trace);
+                panic!("seed {seed:#x} failed: {e}\ntrace: {}", path.display());
+            }
+        }
+    }
+    println!("daemon full model with act_as (real time): {totals:?}, {delegations} delegations");
+    assert!(totals.accepted > 0 && totals.rejected > 0, "both outcomes");
+    assert!(delegations > 0, "delegations were issued");
 }
