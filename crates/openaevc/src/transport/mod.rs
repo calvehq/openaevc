@@ -31,8 +31,9 @@ pub fn status_for(code: ErrorCode) -> u16 {
         AlreadyExists | Conflict | StaleGeneration | ReplayDetected | InvalidTransition
         | ImmutableObject | Quarantined | DependencyCycle | DependencyMissing
         | ExecutionNotReady | ExecutionLost | NotQualified | CompositionInvalid | PolicyDenied
-        | VerificationFailed => 409,
-        ExtensionIncompatible => 422,
+        | VerificationFailed | ContentMissing => 409,
+        ExtensionIncompatible | SandboxUnavailable => 422,
+        ResourceLimit => 429,
         ExtensionFailed => 502,
         StorageIntegrityError | RecoveryRequired => 503,
         Internal => 500,

@@ -1,0 +1,128 @@
+//! Writes the Scenario T (plan §16.5) v0.1.0 data-root fixtures `large/` and `d1-stuck/`. Run only
+//! at the v0.1.0 tag, beside `gen_v01_roots.rs.txt`:
+//! `OUT=<dir> cargo test -p openaevc-testkit --all-features --test gen_v01_roots_t -- --ignored`
+
+use std::path::Path;
+use std::sync::Arc;
+
+use openaevc::core::FixedClock;
+use openaevc::protocol::*;
+use openaevc::store::{SqliteOptions, SqliteStore};
+use openaevc_testkit::*;
+use serde_json::json;
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let p = e.path();
+        let name = e.file_name();
+        if name == "locks" || name == "tmp" || name.to_string_lossy().ends_with("-shm") {
+            continue;
+        }
+        if p.is_dir() {
+            copy_dir(&p, &to.join(name));
+        } else {
+            std::fs::copy(&p, to.join(name)).unwrap();
+        }
+    }
+}
+
+const LARGE_PACKS: usize = 400;
+
+#[test]
+#[ignore = "fixture generator"]
+fn generate_v01_roots_t() {
+    let out = std::path::PathBuf::from(std::env::var("OUT").expect("OUT"));
+
+    // large/: one Namespace, 400 packs: every other one sealed, qualified and promoted.
+    let d = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(d.path(), SqliteOptions::create()).unwrap();
+    let h = Harness::build(Arc::new(store), FixedClock::new(EPOCH_2025), |_| {});
+    let owner = Identity::from_seed([0x33; 32]);
+    let ns = h.create_namespace(&owner);
+    let mut promoted = vec![];
+    for i in 0..LARGE_PACKS {
+        let p = h.create_pack(&owner, ns);
+        if i % 2 == 0 {
+            h.seal(&owner, ns, p);
+            h.qualify(&owner, ns, p);
+            promoted.push((p, h.promote(&owner, ns, p).unwrap()));
+        }
+    }
+    let events = h.events(&owner, ns).len();
+    drop(h);
+    copy_dir(d.path(), &out.join("large"));
+    std::fs::write(
+        out.join("large/fixture.json"),
+        serde_json::to_vec_pretty(&json!({
+            "written_by": "openaevc 0.1.0 (5720d3e), rusqlite 0.37",
+            "clock_unix_nanos": EPOCH_2025,
+            "namespace": ns,
+            "owner_seed": "33".repeat(32),
+            "owner": owner.id(),
+            "packs": LARGE_PACKS,
+            "events": events,
+            "promoted": promoted.iter().map(|(p, d)| json!({"pack": p, "digest": d})).collect::<Vec<_>>(),
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    // d1-stuck/: a pack whose generation-2 effect is carried into generation 3 by a reopen; v0.1.0
+    // qualifies it but refuses to promote it (D1: promotion required every effect's generation to
+    // equal the pack's), so it is stuck.
+    let ext = Extensions::install();
+    let d = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(d.path(), SqliteOptions::create()).unwrap();
+    let dir = ext.dir.path().to_path_buf();
+    let h = Harness::build(Arc::new(store), FixedClock::new(EPOCH_2025), move |c| {
+        c.extension_dirs = vec![dir];
+    });
+    let owner = Identity::from_seed([0x44; 32]);
+    let ns = h.create_namespace(&owner);
+    h.setup_kv(&owner, ns, &ext);
+    let pack = h.create_pack(&owner, ns);
+    h.run(
+        &owner,
+        ns,
+        pack,
+        &mut ScriptedHarness {
+            effects: vec![kv_set("limits/max", "10")],
+        },
+    );
+    let g = h.pack(&owner, ns, pack).generation;
+    h.seal(&owner, ns, pack);
+    h.client(&owner, ns)
+        .cmd(Command::ReopenChangePack {
+            pack,
+            expected_generation: g,
+        })
+        .unwrap();
+    let candidate = h.seal(&owner, ns, pack);
+    let q = h.qualify(&owner, ns, pack);
+    let refused = h.promote(&owner, ns, pack).expect_err("v0.1.0 promotes a carried effect (D1 absent?)");
+    let p = h.pack(&owner, ns, pack);
+    drop(h);
+    copy_dir(d.path(), &out.join("d1-stuck"));
+    std::fs::write(
+        out.join("d1-stuck/fixture.json"),
+        serde_json::to_vec_pretty(&json!({
+            "written_by": "openaevc 0.1.0 (5720d3e), rusqlite 0.37",
+            "clock_unix_nanos": EPOCH_2025,
+            "namespace": ns,
+            "owner_seed": "44".repeat(32),
+            "owner": owner.id(),
+            "kv_digest": ext.digest("openaevc-ext-reference-kv"),
+            "pack": pack,
+            "effect_generation": g,
+            "pack_generation": p.generation,
+            "pack_state": p.state,
+            "candidate": candidate,
+            "qualification": q.result.state,
+            "v010_promote_error": {"code": refused.code, "message": refused.message},
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+}

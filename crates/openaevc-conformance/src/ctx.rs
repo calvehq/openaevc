@@ -207,7 +207,7 @@ impl Ctx {
     ) -> Value {
         let mut v = json!({
             "protocol_version": PROTOCOL_VERSION,
-            "request_id": fresh::<RequestId>(),
+            "request_id": self.target.fresh_id::<RequestId>(),
             "caller": caller,
             "nonce": b64::encode(fresh::<RequestId>().as_bytes()),
             "issued_at": self.target.now(),
@@ -235,7 +235,7 @@ impl Ctx {
     ) -> Result<Value, String> {
         let env = Envelope {
             protocol_version: PROTOCOL_VERSION,
-            request_id: fresh(),
+            request_id: self.target.fresh_id(),
             namespace: ns,
             caller,
             act_as: None,
@@ -260,6 +260,7 @@ impl Ctx {
                 &name,
                 openaevc::crypto::sha256(&bytes),
                 vec![HostCapability::ResourceRead],
+                true,
             )
             .await
             .c()?;

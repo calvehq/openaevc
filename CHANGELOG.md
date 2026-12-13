@@ -4,6 +4,173 @@ All notable changes are documented here. Protocol, extension-contract and confor
 
 ## [Unreleased]
 
+Work toward protocol 0.2.0. Data root schema stays 1 (no DDL change).
+
+### Breaking (Rust API, relative to 0.1.1)
+
+- `AuthorityView` lookups are fallible: `principal`, `grant`, `grants_for_subject` and
+  `is_revoked` return `Result<_, ProtocolError>`. Implementations move their 0.1.1 `try_*` bodies
+  into these methods. Callers of `try_*` keep compiling: the methods remain as deprecated
+  defaults that forward to the fallible methods (errors are never turned into answers), and
+  authorization never calls them.
+- `verification::normalize(results, subject, registry)` takes the
+  `(fact namespace, extension ID)` registry and returns the normalized facts with the refusals;
+  the deprecated one-argument `normalize` of 0.1.x is removed (its name is reused, and it did no
+  ownership or limit checks). `verification::normalize_owned` (0.1.1) remains as a deprecated
+  wrapper over it: producers come from the stored results, and the caller's producer map can
+  only withdraw attribution (a claim the stored result does not confirm is refused as
+  `FACT_PRODUCER_MISMATCH`).
+- `authority::authorize_scope` keeps its 0.1 signature (no pack context, so a pack-constrained
+  grant never applies, as in 0.1); `authorize_scope_for_pack` takes the pack.
+- `store::Store` gains required `list_aggregates_page`, `count_requests` and
+  `visit_namespace_aggregates_from`; `authority::Request` gains `pack`; several public structs
+  gain fields (see the Changed sections).
+
+### Security
+
+- **D5 — extension fact forgery (P0).** Facts under `verification.`, `evaluation.`, `evidence.`,
+  `candidate.` and `aevc.` are runtime-only; every extension fact must be owned by its producer
+  (segment-aware longest registered namespace); duplicates and oversized outputs are refused;
+  normalization never resolves conflicts last-write-wins (AEVC-POL-0007/0008, ADR 0014).
+- **D6 — authority lookups failed open (P0).** `AuthorityView` is fallible; storage and integrity
+  errors on principal, grant, chain and revocation lookups abort the decision with `INTERNAL` /
+  `STORAGE_INTEGRITY_ERROR` and never authorize (AEVC-CAP-0008, ADR 0013).
+- **Stored result fact limits (from 0.1.2).** Stored verification and evaluation results over the
+  extension fact limits are refused by digest (`FACT_LIMIT_EXCEEDED`); qualification and promotion
+  reject them until a fresh result replaces them, and history is kept.
+
+### Added (M11 step 7c)
+- **§16.4 mutation-sensitivity suite** (`tooling/mutants/`): 45 catalogued mutants of
+  production code, each mapped to requirements, invariants and threats. The runner works on a
+  sandbox copy, restores and verifies every mutant, and keeps all logs and verdicts.
+  44 are killed; 1 is equivalent, with a proof.
+- Tests added where mutants survived:
+  - conformance `policy.fact_collision`, `policy.reserved_prefix_owner`,
+    `execution.generation_fence`;
+  - stricter `events.journal` and `full.staged_upload`;
+  - MA-04 and MA-16 variants;
+  - a single-key revocation-lookup fault (`FaultyStore::fail_gets`);
+  - a re-hashed journal forgery.
+
+### Changed (owner decisions after the post-correctness closure)
+- **Verified artifact execution (ADR 0037, AEVC-EXT-0021).** A pinned native extension runs only
+  from a host-private copy of exactly the bytes the host verified (no executable-swap window);
+  the host passes the verified digest in `AEVC_ARTIFACT_DIGEST`, so SDK extensions no longer
+  re-hash their own executable at startup. Startup (spawn → `hello`) has its own budget
+  (`extension_startup_ms` / `[extensions] startup_ms`, `EXTENSION_FAILED` `startup_deadline`);
+  the invocation deadline now runs from `hello`.
+- **ADR 0031 accepted.** Effects admitted under a retired reserved-prefix registration never
+  revalidate, even once a replacement provides the same kinds.
+- **ADR 0028 accepted within its implemented bounds**; no other streaming mode is offered or
+  advertised.
+- **MA-28 classification accepted**: refusing v0.2-only objects to v0.1 clients is a documented
+  security-preserving incompatibility (COMPATIBILITY.md matrix).
+
+### Changed (owner decisions after step 7b)
+- **Protocol 0.2 negotiation (ADR 0033).** The runtime supports protocol 0.1.0–0.2.0; SDKs
+  negotiate and send the negotiated version. Object `protocol_version` is decided by content
+  (AEVC-VER-0005): 0.1-representable objects keep v0.1 bytes; 0.2 kinds and fields are stamped
+  0.2.0; other stamps are refused. Requests sent at 0.1 refuse 0.2 commands, queries and fields
+  and never receive 0.2 objects (AEVC-VER-0006/0007). The added fields are checked against the
+  frozen v0.1.0 schema (`schemas/json/v0.1/`).
+- **Verifier completion (ADR 0036, AEVC-EXT-0020).** A `result` frame counts only when the
+  extension then exits successfully after `shutdown`, with no further output, within the
+  deadline.
+- **Baseline-context binding (ADR 0034, AEVC-VRF-0007).** Packs created at protocol 0.2 record an
+  explicit Baseline context (a digest or explicitly none); results, decisions and PromotedPacks
+  bind it; `ReopenChangePack{baseline_context}` rebases; promotion rechecks it.
+- **Chunked-evidence integrity (ADR 0035, AEVC-REC-0007).** Decisions stream and re-hash every
+  relied-upon chunk outside the writer lock and revalidate at commit; nothing is cached.
+- **Host ownership finalized (ADR 0032 accepted).** Take-over needs `--confirm-quiescent` and is
+  logged to `locks/takeover.log`; data roots on shared or network storage are refused (Linux).
+- **Diagnostics.** `host::handshake_timed` reports per-phase handshake timings; the conformance
+  handshake case prints them on failure.
+
+### Fixed
+- Qualification and promotion now re-read every evidence object they count, and its payload, so
+  corrupted evidence blocks readiness (`STORAGE_INTEGRITY_ERROR`) instead of being counted from
+  its index record (MA-16, gap ledger DEV-06).
+
+- **D1.** Effects carried forward across a reopen or structural change keep their admission
+  generation and no longer make the pack unpromotable; seal and promotion revalidate every effect
+  against its recorded admission authority, including revocation (AEVC-LIFE-0008, AEVC-PRO-0001).
+- **D2.** Request replay is looked up before freshness; request-ID time must agree with
+  `issued_at`; request IDs older than the retention horizon (default 7 days) are refused with
+  `outcome_unknown` (AEVC-AUTH-0006/0008). New optional `SubmitEffectProposal.idempotency_key`
+  (AEVC-EXE-0010). Reusing an execution idempotency key with the same fingerprint now replays the
+  admission whatever the execution's state (AEVC-EXE-0003).
+- **D3.** Request records are pruned beyond the retention horizon.
+- **D8.** Pack identity reaches authorization; grants may carry the `aevc.packs` constraint
+  (AEVC-CAP-0003/0006/0009).
+- **D10.** Runtime facts `candidate.effects.total` / `candidate.effects.unsuccessful_execution`
+  (AEVC-LIFE-0009).
+- **D11.** Every commit declares its aggregate writes as a hash-chained `aevc.state_delta`; the
+  store rejects undeclared writes and startup verifies every aggregate of a v0.2 Namespace from its
+  genesis (AEVC-REC-0005).
+
+- **D4 — external side effects inside authoritative effect application (P0).** `apply_effect`
+  is candidate-local (`resource.read`, `clock.read`, `entropy.read`); contract-0.1 extensions need
+  an explicit `legacy_external_apply` approval for the old capabilities, labelled in provenance.
+  Contract-0.2 `apply_effect` host calls are recorded in an immutable `host_call_transcript`
+  (content as separate blobs, read-gated by resource authority, replayable). External verifier
+  invocations are journaled before spawn, become INDETERMINATE on any failure, and are never
+  retried automatically (`rerun_of`). Host-selected runners: `unconfined-native` (needs
+  `approve_unconfined`) and `linux-bwrap`; no fallback (AEVC-EXT-0005, 0013–0015, ADR 0021).
+
+### Added
+- Step 7b (M11): tests for MA-05 (partial verifier output, including crashes around recording
+  and the daemon path), MA-13/14 (writer ownership with real daemon processes) and MA-28 (frozen
+  v0.1.0 clients against the v0.2 daemon), plus the missing assertions of 17 other MA scenarios
+  (`ma_m11.rs`, `ma_kill.rs`, `writers.rs`, `compat_v01_clients.rs`). New fixture mode `partial`
+  and marker option `hang_ms`; conformance case `extension.partial_output`.
+- Data-root host ownership (`locks/owner`, ADR 0032 proposed): an opener on another host is
+  refused with an explicit "multi-host access is unsupported"; `openaevc-migrate take-over`.
+
+- Deterministic multi-agent simulator (plan §16.1, test-only).
+  - A reference model predicts every response.
+  - Seeded schedules, SQLite crash-and-resend, exhaustive small-case interleavings, and a
+    linearizability check against journal sequence.
+  - Every MA-01–40 scenario and scenarios A–T are mapped to tests.
+
+- Extension contract 0.2: `fact_namespace` (non-overlapping, AEVC-POL-0009), `verifier_traits`,
+  remediation subjects and the `candidate.remediation.<kind>.status` fact (AEVC-LIFE-0010).
+- `GetReceipt`, `ListReceipts`, `GetTranscript` queries; per-caller request quota
+  (`RESOURCE_LIMIT`); `SANDBOX_UNAVAILABLE`; `openaevc-inspect verify-state`.
+- Genesis markers carry an empty-state `snapshot_root` commitment.
+- Paged state genesis for Namespaces created before v0.2 (AEVC-REC-0006) and the offline
+  `openaevc-migrate genesis` tool: content-bound snapshot, one page per transaction, explicit
+  stale-owner takeover with resumption only within the same snapshot, startup refusal while a
+  migration owns the root.
+- Offline retirement of pre-v0.2 registrations under the reserved `aevc.` prefix
+  (AEVC-EXT-0019, ADR 0031 proposed): `openaevc-inspect reserved-prefix-report`,
+  `openaevc-migrate reserved-prefix`; `ListExtensions` reports `replaced_by`.
+- Frozen v0.1.0 data-root fixtures (empty, populated, uncheckpointed WAL) and their
+  compatibility test.
+- `aevc.` name reservation for extensions and effect targets (AEVC-EXT-0012).
+- `ProtocolError.outcome_unknown`; `RuntimeConfig::request_retention_ms`.
+- Executable defect reproductions (`crates/openaevc-testkit/tests/known_defects.rs`), ADRs
+  0013–0014, conformance cases for every new requirement.
+
+### Changed (breaking)
+
+- `RegisterExtension` gains `legacy_external_apply` and `approve_unconfined`; on an unconfined
+  runner, new registrations must approve unconfined execution explicitly (SDK helpers take the
+  flag). `RunVerification` gains `rerun_of`; `SubmitEffectProposal` gains `idempotency_key`.
+- Extension SDK types: `VerifyOutput.remediation_subject_digest`,
+  `Operation::Verify.remediation_subject`, manifest `fact_namespace` / `verifier_traits`.
+- Seal, reopen, abandon and structural changes report `STALE_GENERATION` before state errors
+  while the pack is live (INV-014).
+
+- `openaevc::authority::AuthorityView` methods return `Result`; `authority::Request` has a `pack`
+  field; `authorize_scope_for_pack` takes a pack (`authorize_scope` keeps the 0.1 signature).
+- The reference `kv` extension emits `org.openaevc.reference.kv.{count,keys,members}` instead of
+  `kv.*`; policies testing the old names must be updated.
+- From 0.1.1: the `AuthorityView::try_*` methods are deprecated forwarders to the (now fallible)
+  main methods, and `verification::normalize_owned` is a deprecated wrapper over
+  `verification::normalize(results, subject, registry)`.
+- Dependencies follow 0.1.1: rusqlite 0.43 (bundled SQLite; supersedes the C31 pin of 0.41.1),
+  ed25519-dalek 3, `getrandom` 0.4 in place of `rand_core`, rcgen 0.14, serde_json 1.0.157.
+
 ## [0.1.2] - 2026-12-12
 
 Protocol 0.1.0, extension contract 0.1.0, conformance suite 0.1.0, data root schema 1.

@@ -1,0 +1,106 @@
+# 0030. First derived index: ChangePack status listing (O10 step B; plan §9.1–9.3, MA-15/21/22/24, Scenario Q)
+
+- Status: **implementation authorized by the owner (2026-11-28)**, provided the index is disposable, reproducible, revision-aware, bounded, authorization-safe, and never an authoritative source. **Implemented on `feat/v0.2.0`** (see "Implementation" below).
+- Date: 2026-11-20
+- Plan: §9.1 (three layers), §9.2 (projection identity, freshness, rebuild), §9.3 (eager
+  ChangePack status list), M6 gate (MA-15, MA-21–24, Scenario Q), ADR 0029 decision 6.
+
+## Context
+
+There is no layer-3 (derived) index today. Every query reads authoritative aggregates (layer 2),
+which §9.1.1 says are never called derived. A one-state listing ("all SEALED packs") must
+scan every ChangePack; §9.3 forbids that for a 10k-pack project. The M6 gate needs a
+rebuildable index with equivalence, crash and duplicate-delivery properties, and ADR 0029's
+first-page budget cannot be measured without one.
+
+## Proposed decision
+
+1. **Storage without DDL.** Index rows live in the `aggregates` table under a reserved kind
+   prefix `derived.` (here `derived.pack_status`, key `{ns}/{state}/{pack}`), plus one
+   descriptor row `derived.meta` / `{ns}/pack_status`. Store changes:
+   - `derived.*` kinds join `UNCOVERED_KINDS`. They are outside the state commitment, because
+     they are rebuildable and never authoritative. Startup verification therefore ignores
+     them, and index verification (item 6) checks them instead.
+   - `WriteBatch` gains deletes, allowed **only** for `derived.*` kinds and rejected for every
+     other kind (INV-057 stays intact for authoritative rows).
+2. **Eager maintenance in the same commit** (§9.2 allows this when it is lightweight). When a
+   commit writes a ChangePack aggregate whose state changed, the same batch deletes the old
+   `{state}/{pack}` row and puts the new one. The work is O(packs changed). The descriptor
+   carries `{schema_version, algorithm_version, generation, change_counter,
+   source_seq_at_build, status: BUILDING | CURRENT}`. `change_counter` increments in every
+   commit that changes an index row.
+3. **Query.** `ListChangePacks{state?, after?, limit?}` is a new spec ID, presentation-only.
+   - With a `state` and a CURRENT index matching this algorithm version, it is a keyset range
+     scan over `{ns}/{state}/`.
+   - Otherwise it falls back to the authoritative scan and reports `index: "authoritative"`,
+     so the answer is the same and only the cost differs.
+   - Each row is cross-checked against the authoritative pack aggregate before it is returned.
+     A mismatch excludes the row and flags `index_stale: true`.
+4. **Cursors (MA-21).** A cursor carries `{state, last_pack, generation, change_counter}`. A
+   page whose index has since changed refuses the cursor with `CONFLICT` ("the listing changed;
+   restart"), so one paging session never shows duplicates or gaps.
+5. **Authority (INV-024).** No command or policy reads `derived.*`. A unit test asserts that
+   handlers never call the index read path; Scenario Q corrupts index rows and shows that
+   qualification and promotion are unaffected.
+6. **Operator workflows** (`openaevc-inspect index status|verify|rebuild|drop <root>`), offline
+   under the data-root lock:
+   - `rebuild` writes a new generation's rows under `BUILDING`, then switches the
+     descriptor to `CURRENT` in one final commit. A crash mid-rebuild leaves the previous
+     generation (or none, and then the authoritative fallback): MA-22.
+   - Maintenance is absolute (put/delete by key), never an increment, so applying the same
+     change twice gives the same index (MA-24).
+   - `verify` compares every row with an oracle built from the authoritative aggregates.
+   - `drop` deletes the rows, and queries fall back.
+7. **Scope.** One index only (pack status), to prove the mechanism and measure the ADR 0029
+   budget. Evidence-by-subject, reverse references and the others in §9.3 follow under
+   later ADRs.
+
+## Consequences
+
+- One new store capability: deletes, for derived kinds only. One new query. One inspector
+  command group.
+- Startup verification cost is unchanged, since derived rows are skipped. Index verification
+  is a separate, operator-run O(rows) pass.
+- A v0.1 binary opening a v0.2 root sees unknown aggregate kinds.
+  *Original text, kept for history and **false** when written:* "It already refuses v0.2 roots
+  by schema version, so this changes nothing."
+  *Correction (step 7d, 2026-12-02; restated 2026-12-03):* v0.1.0 and v0.2 both used data-root
+  schema version 1 until step 7d, so v0.1.0 had nothing to refuse. The frozen v0.1.0 daemon
+  served a root that v0.2 had migrated and served (Scenario T, first run failed). Since ADR 0038
+  every v0.2 transaction that changes a v0.1 root's rows marks it schema 2 in the same
+  transaction, and v0.1.0 refuses schema 2. Roots v0.2 only read stay at 1 and v0.1.0 still opens
+  them; there the unknown-aggregate concern does not arise, because v0.2 wrote nothing.
+
+## Alternatives considered
+
+- **A separate SQLite table:** needs DDL and a schema-v2 migration (plan §13.2), for no
+  functional gain at this scope.
+- **Outbox-driven asynchronous refresh:** adds a worker and lag. It is not needed while eager
+  maintenance stays O(packs changed) per commit; it may be needed for later, heavier indexes.
+
+## Implementation (2026-11-28) and the owner's conditions
+
+- **Disposable:** `derived.*` rows are outside the state commitment (`store::is_uncovered`).
+  `openaevc-inspect index drop` removes them, and listings then fall back to the
+  authoritative scan; maintenance does not resurrect a dropped index.
+  Tests: `derived_index.rs` drop/corrupt/rebuild; inspector `index_drop_and_rebuild_round_trip`.
+- **Reproducible:** `index rebuild` writes the oracle's rows (`rows_for`, deterministic) in one
+  atomic commit. Rebuilding twice gives identical rows (MA-24), and an interruption leaves the
+  previous index (MA-22).
+- **Revision-aware:** the descriptor carries `algorithm_version` and a `change_counter` that
+  increments in every commit changing a row. Cursors carry the counter, and a changed listing
+  refuses them with `CONFLICT` (MA-21; authoritative cursors carry the journal head).
+- **Bounded:** an indexed page reads at most `limit` index rows plus one pack per row
+  (`scanned` = page size at 2 000 packs, against 2 000 for the scan). Pages are clamped to
+  `max_page`.
+- **Authorization-safe:** `ListChangePacks` needs `namespace.read`, the same authority as
+  `GetChangePack`.
+- **Never authoritative:** every returned row is checked against the pack aggregate, so a
+  forged or stale row is left out and flagged `index_stale`. No command, policy, qualification
+  or promotion reads `derived.*`. A forged row did not affect sealing, qualification or
+  promotion (INV-024), and startup verification still passes.
+- Namespaces created before this change have no descriptor. They are served by the scan until
+  `index rebuild` (no implicit partial index).
+- Spec: AEVC-LIFE-0012. Conformance: `lifecycle.list_change_packs`.
+- Not done: the indexed first-page latency budget (ADR 0029 decision 6) on the designated
+  reference environment (PENDING_EXTERNAL).

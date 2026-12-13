@@ -22,35 +22,18 @@ impl AuthorityView for NsView<'_, '_> {
         &self.roots
     }
 
-    // The infallible methods exist for API compatibility only and fail closed; authorization
-    // uses the `try_` lookups, which propagate storage and integrity errors.
-    fn principal(&self, id: &PrincipalId) -> Option<Principal> {
-        self.try_principal(id).ok().flatten()
-    }
-
-    fn grant(&self, digest: &Digest) -> Option<SignedGrant> {
-        self.try_grant(digest).ok().flatten()
-    }
-
-    fn grants_for_subject(&self, subject: &PrincipalId) -> Vec<(Digest, SignedGrant)> {
-        self.try_grants_for_subject(subject).unwrap_or_default()
-    }
-
-    fn is_revoked(&self, id: &GrantId) -> bool {
-        self.try_is_revoked(id).unwrap_or(true)
-    }
-
-    fn try_principal(&self, id: &PrincipalId) -> Result<Option<Principal>, ProtocolError> {
+    fn principal(&self, id: &PrincipalId) -> Result<Option<Principal>, ProtocolError> {
         self.tx
             .peek(records::PRINCIPAL, &records::key(&self.tx.ns, id))
     }
 
     /// Only grants issued in this Namespace (`IssueCapabilityGrant`) resolve: an imported
     /// `capability_grant` object is inert data and never acts as a parent (AEVC-XCH-0003).
-    fn try_grant(&self, digest: &Digest) -> Result<Option<SignedGrant>, ProtocolError> {
+    fn grant(&self, digest: &Digest) -> Result<Option<SignedGrant>, ProtocolError> {
         let Some(obj) = self.tx.load_object(digest)? else {
             return Ok(None);
         };
+        // A stored grant object that does not decode is corruption, not an unknown grant.
         let g: SignedGrant = obj
             .body()
             .map_err(|_| err::integrity(format!("grant object {digest} is malformed")))?;
@@ -60,10 +43,11 @@ impl AuthorityView for NsView<'_, '_> {
         Ok(rec.filter(|r| r.digest == *digest).map(|r| r.grant))
     }
 
-    fn try_grants_for_subject(
+    fn grants_for_subject(
         &self,
         subject: &PrincipalId,
     ) -> Result<Vec<(Digest, SignedGrant)>, ProtocolError> {
+        // shortcut: linear scan over the Namespace's grants; add a subject index if grant counts grow large.
         Ok(self
             .tx
             .peek_list::<GrantRecord>(records::GRANT, &records::prefix(&self.tx.ns))?
@@ -73,7 +57,8 @@ impl AuthorityView for NsView<'_, '_> {
             .collect())
     }
 
-    fn try_is_revoked(&self, id: &GrantId) -> Result<bool, ProtocolError> {
+    /// An unknown grant is not revoked; a lookup failure is an error, never "not revoked".
+    fn is_revoked(&self, id: &GrantId) -> Result<bool, ProtocolError> {
         Ok(self
             .tx
             .peek::<GrantRecord>(records::GRANT, &records::key(&self.tx.ns, id))?

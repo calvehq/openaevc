@@ -77,6 +77,9 @@ pub enum Operation {
         effects: Vec<AppliedEffect>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         evidence: Vec<EvidenceInput>,
+        /// Contract 0.2, remediation-capable verifier kinds only (AEVC-LIFE-0010).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remediation_subject: Option<RemediationSubject>,
     },
     Evaluate {
         kind: String,
@@ -93,6 +96,15 @@ pub enum Operation {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         edges: Vec<CompositionEdge>,
     },
+    /// Contract 0.2 (AEVC-EXT-0017/0018, ADR 0028): an extension-defined operation, identified
+    /// exactly by the descriptor triple. Hosts send it only for a descriptor the registered
+    /// manifest declares.
+    Call {
+        namespace: String,
+        name: String,
+        contract_version: String,
+        input: Value,
+    },
 }
 
 impl Operation {
@@ -103,6 +115,7 @@ impl Operation {
             Operation::Verify { .. } => "verify",
             Operation::Evaluate { .. } => "evaluate",
             Operation::Compose { .. } => "compose",
+            Operation::Call { .. } => "call",
         }
     }
 
@@ -113,15 +126,9 @@ impl Operation {
             Operation::ValidateEffect { .. } | Operation::Evaluate { .. } => {
                 &[ResourceRead, ClockRead]
             }
-            Operation::ApplyEffect { .. } => &[
-                ResourceRead,
-                ResourceWrite,
-                ProcessExecute,
-                NetworkConnect,
-                SecretRead,
-                ClockRead,
-                EntropyRead,
-            ],
+            // AEVC-EXT-0005 (v0.2, D4): candidate-local only; no capability that can cause an
+            // external side effect. See `LEGACY_APPLY_CAPABILITIES` for approved 0.1 extensions.
+            Operation::ApplyEffect { .. } => &[ResourceRead, ClockRead, EntropyRead],
             Operation::Verify { .. } => &[
                 ResourceRead,
                 ProcessExecute,
@@ -131,6 +138,15 @@ impl Operation {
                 EntropyRead,
             ],
             Operation::Compose { .. } => &[],
+            // Narrowed per invocation to the descriptor's `required_host_capabilities`.
+            Operation::Call { .. } => &[
+                ResourceRead,
+                ProcessExecute,
+                NetworkConnect,
+                SecretRead,
+                ClockRead,
+                EntropyRead,
+            ],
         }
     }
 }
@@ -157,7 +173,40 @@ pub struct VerifyOutput {
     pub findings: Vec<Finding>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub facts: Facts,
+    /// Contract 0.2: echo of the `remediation_subject` digest the verifier judged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remediation_subject_digest: Option<Digest>,
 }
+
+/// What a remediation-capable verifier must judge (AEVC-LIFE-0010): the sealed candidate, every
+/// effect of an unsuccessful execution, and the effects admitted after them on the same targets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemediationSubject {
+    pub candidate: Digest,
+    pub unsuccessful_effects: Vec<AppliedEffect>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub later_effects: Vec<AppliedEffect>,
+}
+
+impl RemediationSubject {
+    /// The digest a verifier echoes: SHA-256 of the canonical subject.
+    pub fn digest(&self) -> Result<Digest, crate::protocol::ProtocolError> {
+        crate::crypto::digest_of(self)
+    }
+}
+
+/// Capabilities a contract-0.1 `apply_effect` may still be granted, but only when its
+/// registration explicitly approved `legacy_external_apply` (AEVC-EXT-0005).
+pub const LEGACY_APPLY_CAPABILITIES: &[HostCapability] = &[
+    HostCapability::ResourceRead,
+    HostCapability::ResourceWrite,
+    HostCapability::ProcessExecute,
+    HostCapability::NetworkConnect,
+    HostCapability::SecretRead,
+    HostCapability::ClockRead,
+    HostCapability::EntropyRead,
+];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -185,6 +234,29 @@ pub struct ComposeOutput {
     pub conflicts: Vec<CompositionConflict>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub facts: Facts,
+    /// *(v0.2)* Domain conflict verdicts for member pairs (AEVC-CMP-0006). `CONFLICT` and
+    /// `UNKNOWN` both block the Baseline.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pairs: Vec<PairVerdict>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ConflictVerdict {
+    Compatible,
+    Conflict,
+    Unknown,
+    NotApplicable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PairVerdict {
+    pub a: Digest,
+    pub b: Digest,
+    pub verdict: ConflictVerdict,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// Structured host calls an extension may make during an invocation.
@@ -229,6 +301,20 @@ pub enum HostCall {
 
 impl HostCall {
     /// Capability the call requires, if any.
+    /// Wire name of the call (`resource.read`, `clock.now`, ...).
+    pub fn name(&self) -> &'static str {
+        match self {
+            HostCall::ResourceRead { .. } => "resource.read",
+            HostCall::ProcessExecute { .. } => "process.execute",
+            HostCall::EvidenceAttach { .. } => "evidence.attach",
+            HostCall::FactEmit { .. } => "fact.emit",
+            HostCall::ConfigResolve { .. } => "config.resolve",
+            HostCall::ClockNow {} => "clock.now",
+            HostCall::EntropyRandom { .. } => "entropy.random",
+            HostCall::Log { .. } => "log",
+        }
+    }
+
     pub fn required_capability(&self) -> Option<HostCapability> {
         match self {
             HostCall::ResourceRead { .. } => Some(HostCapability::ResourceRead),
@@ -240,6 +326,7 @@ impl HostCall {
     }
 }
 
+#[allow(clippy::large_enum_variant)] // transient wire message
 /// Host → extension.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -254,6 +341,9 @@ pub enum HostMessage {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         granted: Vec<HostCapability>,
         operation: Operation,
+        /// Bounds of the output stream; present only for a `bounded_stream` operation.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stream: Option<StreamLimits>,
     },
     HostResult {
         invocation: u64,
@@ -266,7 +356,20 @@ pub enum HostMessage {
     Cancel {
         id: u64,
     },
+    /// The host's sink accepted stream chunk `seq`; the extension may send the next one.
+    StreamAck {
+        id: u64,
+        seq: u64,
+    },
     Shutdown {},
+}
+
+/// Bounds of a `bounded_stream` output (ADR 0028), in raw (decoded) bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StreamLimits {
+    pub max_chunk: u32,
+    pub max_total: u64,
 }
 
 #[allow(clippy::large_enum_variant)] // transient wire message
@@ -291,6 +394,20 @@ pub enum ExtensionMessage {
     Error {
         id: u64,
         error: WireError,
+    },
+    /// One chunk of a `bounded_stream` output: `seq` counts from 0 without gaps, `data` is
+    /// base64url without padding (canonical CBOR has no byte strings).
+    StreamChunk {
+        id: u64,
+        seq: u64,
+        data: String,
+    },
+    /// Terminal status of the stream; precedes the invocation's `result`.
+    StreamEnd {
+        id: u64,
+        chunks: u64,
+        total_length: u64,
+        digest: Digest,
     },
 }
 

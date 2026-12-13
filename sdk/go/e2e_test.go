@@ -1,6 +1,7 @@
 package openaevc
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"testing"
@@ -39,7 +40,7 @@ func TestE2E(t *testing.T) {
 		}
 		return Result(r)
 	}
-	must(c.Command(map[string]any{"type": "RegisterExtension", "entrypoint": os.Getenv("OPENAEVC_KV_ENTRYPOINT"), "artifact_digest": os.Getenv("OPENAEVC_KV_DIGEST"), "approved_host_capabilities": []any{"resource.read"}}))
+	must(c.Command(map[string]any{"type": "RegisterExtension", "entrypoint": os.Getenv("OPENAEVC_KV_ENTRYPOINT"), "artifact_digest": os.Getenv("OPENAEVC_KV_DIGEST"), "approved_host_capabilities": []any{"resource.read"}, "approve_unconfined": true}))
 	must(c.Command(map[string]any{"type": "RegisterProvider", "provider": map[string]any{
 		"id": "org.example.go-provider", "version": "1.0.0", "worker_kinds": []any{"org.example.worker"}, "harnesses": []any{"org.example.harness"},
 		"cancellation": true, "resumable": false, "heartbeat": true, "principal": roots[0]}}))
@@ -71,6 +72,28 @@ func TestE2E(t *testing.T) {
 	}
 	if _, err := c.GetObject(candidate); err != nil {
 		t.Fatal(err)
+	}
+	// v0.2 checkout-free inspection through the typed helpers.
+	st, err := c.GetPackStatus(pack)
+	if err != nil || st.(map[string]any)["state"] != "PROMOTED" || st.(map[string]any)["blocked"] != false {
+		t.Fatalf("pack status %v %v", st, err)
+	}
+	listed, err := c.ListChangePacks("PROMOTED", "", 0, false)
+	if err != nil || len(listed.(map[string]any)["packs"].([]any)) == 0 {
+		t.Fatalf("list change packs %v %v", listed, err)
+	}
+	if _, err := c.ListPackResults(pack, "verification", 0, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	// Chunked upload through private staging, then a verified download.
+	blob := goldenContent(2*65536 + 5)
+	m, err := Upload(c, c.Session.Namespace, c.Session.Principal, bytes.NewReader(blob), int64(len(blob)), 65536, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if _, err := Download(c, m, &out); err != nil || !bytes.Equal(out.Bytes(), blob) {
+		t.Fatalf("chunked round trip: %v", err)
 	}
 	seen := false
 	err = c.Events(0, []string{"changepack.promoted"}, func(e map[string]any) bool {

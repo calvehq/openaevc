@@ -38,6 +38,10 @@ pub struct PackSpec {
     pub conflicts_with: Vec<Digest>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub metadata: Metadata,
+    /// *(v0.2, AEVC-VRF-0007)* The Baseline the pack is built against; absent means explicitly
+    /// none for a protocol-0.2 request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_context: Option<crate::protocol::BaselineContext>,
 }
 
 /// Execution admission request (spec/execution.md §ExecutionRequest).
@@ -98,6 +102,14 @@ pub enum Command {
         artifact_digest: Digest,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         approved_host_capabilities: Vec<HostCapability>,
+        /// Contract 0.1 only: approve external capabilities for `apply_effect` (AEVC-EXT-0005,
+        /// v0.2). Refused for contract-0.2 extensions.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        legacy_external_apply: bool,
+        /// Approve running this pinned artifact without OS confinement when the host's runner
+        /// does not confine (AEVC-EXT-0015, v0.2).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        approve_unconfined: bool,
     },
     UnregisterExtension {
         extension: String,
@@ -173,6 +185,10 @@ pub enum Command {
     ReopenChangePack {
         pack: PackId,
         expected_generation: u64,
+        /// *(v0.2, AEVC-VRF-0007)* Rebase: the new generation's Baseline context. Absent: the
+        /// context is unchanged.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        baseline_context: Option<crate::protocol::BaselineContext>,
     },
     AbandonChangePack {
         pack: PackId,
@@ -203,6 +219,10 @@ pub enum Command {
         execution: ExecutionId,
         lease: LeaseId,
         effect: EffectProposal,
+        /// Effect idempotency key, 1..=128 bytes, scoped to the execution (AEVC-EXE-0010, v0.2):
+        /// a retry with the same key and proposal returns the committed outcome.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        idempotency_key: Option<String>,
     },
     AppendObservation {
         execution: ExecutionId,
@@ -216,6 +236,10 @@ pub enum Command {
         related_resources: Vec<ResourceRef>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         related_effects: Vec<EffectId>,
+        /// *(v0.2, AEVC-XCH-0009)* Instead of an inline `blob`: an indexed `blob` or
+        /// `blob_manifest` holding the observation's bytes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        blob_ref: Option<Digest>,
     },
     CompleteExecution {
         execution: ExecutionId,
@@ -238,6 +262,10 @@ pub enum Command {
         sources: Vec<NodeRef>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         extension: Option<String>,
+        /// *(v0.2, AEVC-XCH-0009)* The payload bytes are this indexed `blob` or `blob_manifest`;
+        /// `payload` then carries only the media type (its data must be empty).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payload_ref: Option<Digest>,
     },
     RunVerification {
         pack: PackId,
@@ -247,6 +275,9 @@ pub enum Command {
         config: Option<Value>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         evidence: Vec<Digest>,
+        /// Explicit re-run of an INDETERMINATE external invocation (AEVC-EXT-0014, v0.2).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rerun_of: Option<String>,
     },
     RunEvaluation {
         pack: PackId,
@@ -281,6 +312,51 @@ pub enum Command {
         #[schemars(with = "String")]
         bytes: Vec<u8>,
     },
+    /// *(v0.2, AEVC-XCH-0008)* Import a batch of objects atomically: every member is verified
+    /// and either all are indexed or none.
+    PutImmutableObjects {
+        objects: Vec<ObjectUpload>,
+    },
+    /// *(v0.2, AEVC-XCH-0007)* Start (or resume) a private staging session for a manifest.
+    BeginUpload {
+        manifest: ObjectUpload,
+    },
+    /// *(v0.2, AEVC-XCH-0007)* Stage chunk `index` of a manifest (canonical `blob` bytes).
+    PutStagedChunk {
+        manifest: Digest,
+        index: u32,
+        #[serde(with = "crate::protocol::b64::serde_bytes")]
+        #[schemars(with = "String")]
+        bytes: Vec<u8>,
+    },
+    /// *(v0.2, AEVC-XCH-0007)* Admit the manifest and index its staged chunks atomically.
+    FinalizeUpload {
+        manifest: Digest,
+    },
+    /// *(v0.2, AEVC-XCH-0007)* End a staging session without indexing anything.
+    AbortUpload {
+        manifest: Digest,
+    },
+}
+
+/// The type of a pack result (`ListPackResults`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ResultType {
+    Evidence,
+    Verification,
+    Evaluation,
+    Decision,
+}
+
+/// One member of [`Command::PutImmutableObjects`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ObjectUpload {
+    pub digest: Digest,
+    #[serde(with = "crate::protocol::b64::serde_bytes")]
+    #[schemars(with = "String")]
+    pub bytes: Vec<u8>,
 }
 
 impl Command {
@@ -319,6 +395,11 @@ impl Command {
         "PromoteChangePack",
         "CreateBaseline",
         "PutImmutableObject",
+        "PutImmutableObjects",
+        "BeginUpload",
+        "PutStagedChunk",
+        "FinalizeUpload",
+        "AbortUpload",
     ];
 
     pub fn name(&self) -> &'static str {
@@ -357,6 +438,11 @@ impl Command {
             Command::PromoteChangePack { .. } => "PromoteChangePack",
             Command::CreateBaseline { .. } => "CreateBaseline",
             Command::PutImmutableObject { .. } => "PutImmutableObject",
+            Command::PutImmutableObjects { .. } => "PutImmutableObjects",
+            Command::BeginUpload { .. } => "BeginUpload",
+            Command::PutStagedChunk { .. } => "PutStagedChunk",
+            Command::FinalizeUpload { .. } => "FinalizeUpload",
+            Command::AbortUpload { .. } => "AbortUpload",
         }
     }
 }
@@ -395,13 +481,23 @@ pub enum Query {
     GetNode {
         node: NodeRef,
     },
+    /// With `max_depth` or `limit` *(v0.2, AEVC-QRY-0006)* the result is `{nodes, truncated}`,
+    /// breadth-first within the caps; without either, the v0.1 unbounded array.
     GetDependencyClosure {
         node: NodeRef,
         #[serde(default, skip_serializing_if = "is_false")]
         reverse: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_depth: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
     },
     GetAffectedNodes {
         node: NodeRef,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_depth: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
     },
     GetReadyWork {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -414,11 +510,20 @@ pub enum Query {
     GetExecution {
         execution: ExecutionId,
     },
+    /// Executions (attempts) of the Namespace. With `after` or `limit` *(v0.2,
+    /// AEVC-EXE-0011)* the result is one keyset page `{executions, next}` ordered by the
+    /// execution ID's text; without either it is the v0.1 unpaged array.
     ListExecutions {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pack: Option<PackId>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         state: Option<ExecutionState>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        work_unit: Option<WorkUnitId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<ExecutionId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
     },
     GetEvidence {
         digest: Digest,
@@ -444,14 +549,28 @@ pub enum Query {
     ValidateBaseline {
         digest: Digest,
     },
+    /// Closures: with `after` or `limit` *(v0.2, AEVC-XCH-0008)* one page `{root, objects,
+    /// missing, next}` in digest order; without either the v0.1 unpaged form.
     GetBaselineClosure {
         baseline: BaselineId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<Digest>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
     },
     GetObjectClosure {
         digest: Digest,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<Digest>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
     },
     GetPackClosure {
         digest: Digest,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<Digest>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
     },
     GetObject {
         digest: Digest,
@@ -480,6 +599,96 @@ pub enum Query {
     },
     GetJournalCheckpoint {},
     ListExtensions {},
+    /// A host-call transcript with entries the caller may not read redacted (AEVC-EXT-0013).
+    GetTranscript {
+        digest: Digest,
+    },
+    /// A command receipt by digest (AEVC-AUTH-0009, v0.2). Receipts of other callers need
+    /// `object.read`.
+    GetReceipt {
+        digest: Digest,
+    },
+    /// Receipts recorded in the Namespace, in digest order (AEVC-AUTH-0009, v0.2). Without
+    /// `caller` (or with another caller) `object.read` is required; a page scans at most `limit`
+    /// receipts and returns `next` while more remain.
+    ListReceipts {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caller: Option<PrincipalId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<Digest>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
+    },
+    /// *(v0.2)* The generation history of a pack in ascending order, each with the transition
+    /// that created it (AEVC-LIFE-0011); `next` is the cursor while more remain.
+    ListGenerations {
+        pack: PackId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
+    },
+    /// *(v0.2, AEVC-XCH-0008)* One page of a `blob_manifest`'s chunk list, by chunk index.
+    ListManifestChunks {
+        manifest: Digest,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
+    },
+    /// *(v0.2, AEVC-XCH-0007)* The caller's staging session and a page of missing chunk indices.
+    GetUpload {
+        manifest: Digest,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
+    },
+    /// *(v0.2, AEVC-LIFE-0012)* ChangePacks, optionally of one state, paged by pack ID. Served
+    /// from the derived index when usable, otherwise (or with `authoritative`) by scanning the
+    /// authoritative packs; the result names which (`index`). Presentation only.
+    /// *(v0.2, AEVC-QRY-0001)* A pack's evidence, verifications, evaluations and decisions in
+    /// creation order, optionally of one type and generation.
+    ListPackResults {
+        pack: PackId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        result: Option<ResultType>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        generation: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
+    },
+    /// *(v0.2, AEVC-QRY-0002)* Where a pack stands and why: decision, failed rules, staleness,
+    /// unpromoted prerequisites.
+    GetPackStatus {
+        pack: PackId,
+    },
+    /// *(v0.2, AEVC-QRY-0003)* The Namespace's Baselines, keyset-paged by ID.
+    ListBaselines {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<BaselineId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
+    },
+    /// *(v0.2, AEVC-QRY-0004)* Member and head differences between two Baselines.
+    CompareBaselines {
+        a: BaselineId,
+        b: BaselineId,
+    },
+    /// *(v0.2, AEVC-QRY-0005)* Health of the derived indexes.
+    GetProjectionHealth {},
+    ListChangePacks {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        state: Option<crate::protocol::PackState>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        authoritative: Option<bool>,
+    },
 }
 
 impl Query {
@@ -516,6 +725,18 @@ impl Query {
         "ListEvents",
         "GetJournalCheckpoint",
         "ListExtensions",
+        "GetTranscript",
+        "GetReceipt",
+        "ListReceipts",
+        "ListGenerations",
+        "ListManifestChunks",
+        "GetUpload",
+        "ListChangePacks",
+        "ListPackResults",
+        "GetPackStatus",
+        "ListBaselines",
+        "CompareBaselines",
+        "GetProjectionHealth",
     ];
 
     pub fn name(&self) -> &'static str {
@@ -552,6 +773,18 @@ impl Query {
             Query::ListEvents { .. } => "ListEvents",
             Query::GetJournalCheckpoint { .. } => "GetJournalCheckpoint",
             Query::ListExtensions { .. } => "ListExtensions",
+            Query::GetTranscript { .. } => "GetTranscript",
+            Query::GetReceipt { .. } => "GetReceipt",
+            Query::ListReceipts { .. } => "ListReceipts",
+            Query::ListGenerations { .. } => "ListGenerations",
+            Query::ListManifestChunks { .. } => "ListManifestChunks",
+            Query::GetUpload { .. } => "GetUpload",
+            Query::ListChangePacks { .. } => "ListChangePacks",
+            Query::ListPackResults { .. } => "ListPackResults",
+            Query::GetPackStatus { .. } => "GetPackStatus",
+            Query::ListBaselines { .. } => "ListBaselines",
+            Query::CompareBaselines { .. } => "CompareBaselines",
+            Query::GetProjectionHealth { .. } => "GetProjectionHealth",
         }
     }
 }
@@ -703,8 +936,8 @@ mod tests {
 
     #[test]
     fn every_command_and_query_name_is_listed() {
-        assert_eq!(Command::NAMES.len(), 34);
-        assert_eq!(Query::NAMES.len(), 32);
+        assert_eq!(Command::NAMES.len(), 39);
+        assert_eq!(Query::NAMES.len(), 44);
         assert!(Command::NAMES.contains(&"PromoteChangePack"));
         assert!(Query::NAMES.contains(&"GetBaselineClosure"));
     }

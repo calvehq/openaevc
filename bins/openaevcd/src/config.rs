@@ -53,11 +53,27 @@ pub struct Tls {
 #[serde(deny_unknown_fields, default)]
 pub struct RuntimeSection {
     pub replay_window_ms: u64,
+    /// Request-record retention horizon R (AEVC-AUTH-0008); at least twice the replay window.
+    pub request_retention_ms: u64,
+    /// Per-caller quota on retained request records (`RESOURCE_LIMIT` beyond it).
+    pub max_requests_per_caller: u64,
     pub checkpoint_interval: u64,
     pub lease_ms: u64,
     pub heartbeat_interval_ms: u64,
     pub audit_denials: bool,
     pub max_page: u32,
+    /// Commands that may hold or await one Namespace's writer lock (`RESOURCE_LIMIT` beyond).
+    pub max_namespace_queue: usize,
+    /// Largest `blob_manifest` content admitted (AEVC-XCH-0005; default 4 GiB).
+    pub max_blob_total_length: u64,
+    /// Requests one caller may have in flight per Namespace (overload refusal beyond).
+    pub max_inflight_per_principal: usize,
+    /// Requests in flight per Namespace across all callers.
+    pub max_inflight_per_namespace: usize,
+    /// Staging quota per principal and Namespace, bytes (AEVC-XCH-0007; default 8 GiB).
+    pub max_staged_bytes_per_principal: u64,
+    /// Staging session lifetime after its last activity (default 24 h).
+    pub staging_window_ms: u64,
 }
 
 impl Default for RuntimeSection {
@@ -65,11 +81,19 @@ impl Default for RuntimeSection {
         let d = openaevc::runtime::RuntimeConfig::default();
         RuntimeSection {
             replay_window_ms: d.replay_window_ms,
+            request_retention_ms: d.request_retention_ms,
+            max_requests_per_caller: d.max_requests_per_caller,
             checkpoint_interval: d.checkpoint_interval,
             lease_ms: d.lease_ms,
             heartbeat_interval_ms: d.heartbeat_interval_ms,
             audit_denials: d.audit_denials,
             max_page: d.max_page,
+            max_namespace_queue: d.max_namespace_queue,
+            max_blob_total_length: d.max_blob_total_length,
+            max_inflight_per_principal: d.max_inflight_per_principal,
+            max_inflight_per_namespace: d.max_inflight_per_namespace,
+            max_staged_bytes_per_principal: d.max_staged_bytes_per_principal,
+            staging_window_ms: d.staging_window_ms,
         }
     }
 }
@@ -98,8 +122,37 @@ impl Default for Storage {
 #[serde(deny_unknown_fields, default)]
 pub struct Extensions {
     pub directories: Vec<PathBuf>,
+    /// Protocol budget of one extension exchange, from `hello` until it completes.
     pub deadline_ms: u64,
+    /// Startup budget, from spawning an extension until its `hello` (ADR 0037).
+    pub startup_ms: u64,
+    /// Host-side preflight budget: waiting for and verifying the artifact (ADR 0037).
+    pub preflight_ms: u64,
+    /// Concurrent artifact verifications, and how many may wait (beyond: `RESOURCE_LIMIT`).
+    pub verify_concurrency: usize,
+    pub verify_queue: usize,
     pub max_frame_bytes: usize,
+    /// Run extensions under bubblewrap at this path (Linux, AEVC-EXT-0015). Unset: unconfined.
+    pub bubblewrap: Option<PathBuf>,
+    /// Operations that must never run unconfined (`SANDBOX_UNAVAILABLE` otherwise).
+    pub confinement_required: Vec<String>,
+    /// OS limits for native extension processes, applied with `prlimit` (Linux). The daemon
+    /// refuses to start if they are set and `prlimit` is missing.
+    pub quota: Option<Quota>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Quota {
+    #[serde(default = "default_prlimit")]
+    pub prlimit: PathBuf,
+    pub memory_bytes: u64,
+    pub cpu_seconds: u64,
+    pub file_size_bytes: u64,
+}
+
+fn default_prlimit() -> PathBuf {
+    PathBuf::from("/usr/bin/prlimit")
 }
 
 impl Default for Extensions {
@@ -108,7 +161,14 @@ impl Default for Extensions {
         Extensions {
             directories: vec![],
             deadline_ms: d.extension_deadline_ms,
+            startup_ms: d.extension_startup_ms,
+            preflight_ms: d.extension_preflight_ms,
+            verify_concurrency: d.extension_verify.concurrency,
+            verify_queue: d.extension_verify.queue,
             max_frame_bytes: d.max_extension_frame,
+            bubblewrap: None,
+            confinement_required: vec![],
+            quota: None,
         }
     }
 }

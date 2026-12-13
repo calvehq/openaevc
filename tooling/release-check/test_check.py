@@ -114,6 +114,12 @@ class TextRules(unittest.TestCase):
         self.assertTrue(check.text_violations("fn a() { t" + "odo!() }", "x.rs"))
         self.assertEqual(check.text_violations("fn a() {}", "x.rs"), [])
 
+    def test_only_a_marked_vocabulary_probe_is_skipped(self):
+        self.assertTrue(check.text_violations('const F: [&str; 1] = ["branch"];', "x.rs"))
+        self.assertEqual(
+            check.text_violations('"branch", // release-check: vocabulary probe (asserts absence)', "x.rs"), []
+        )
+
     def test_test_modules_are_exempt(self):
         src = "fn a() {}\n#[cfg(test)]\nmod tests { fn b() { un" + "implemented!() } }\n"
         self.assertEqual(check.text_violations(src, "x.rs"), [])
@@ -134,6 +140,12 @@ class Coverage(unittest.TestCase):
         self.assertEqual(coverage.problems({"AEVC-A-0001"}, {"AEVC-A-0001"}), [])
         self.assertTrue(coverage.problems({"AEVC-A-0001", "AEVC-A-0002"}, {"AEVC-A-0001"}))
         self.assertTrue(coverage.problems({"AEVC-A-0001"}, {"AEVC-A-0001", "AEVC-B-0001"}))
+
+    def test_planned_marker(self):
+        import coverage
+        text = "**AEVC-A-0001** *(planned; v0.2)* x\n**AEVC-A-0002** *(v0.2)* y\n"
+        self.assertEqual(coverage.PLANNED.findall(text), ["AEVC-A-0001"])
+        self.assertEqual(coverage.DEFINED.findall(text), ["AEVC-A-0001", "AEVC-A-0002"])
 
     def test_repository_is_fully_covered(self):
         import coverage

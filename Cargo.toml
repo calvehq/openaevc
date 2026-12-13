@@ -7,6 +7,7 @@ members = [
     "sdk/rust",
     "bins/openaevcd",
     "bins/openaevc-inspect",
+    "bins/openaevc-migrate",
     "bins/openaevc-conformance",
     "examples",
     "extensions/reference-null",
@@ -16,6 +17,8 @@ members = [
     "tooling/fixture-builder",
     "tooling/generate-sdks",
 ]
+# Built only for wasm32-unknown-unknown by the testkit (T1 runner fixture).
+exclude = ["extensions/wasm-fixture"]
 
 [workspace.package]
 version = "0.1.2"
@@ -66,6 +69,8 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 clap = { version = "4", features = ["derive", "env"] }
 toml = "1.2"
+# T1 extension runner: a pure-Rust WASM interpreter with fuel metering and memory limits.
+wasmi = { version = "2.0.1", default-features = false, features = ["std", "validate", "stable", "portable-dispatch"] }
 
 # Hashing and signatures dominate test time in unoptimized builds (extensions hash their own
 # executables on every handshake).

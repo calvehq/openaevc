@@ -21,4 +21,6 @@ Edges:
 
 **AEVC-CMP-0005** Graph canonicalization MUST be deterministic: the same members and edges in any order produce identical members, edges, heads and graph digest.
 
+**AEVC-CMP-0006** *(v0.2, MA-40)* A Baseline is an exclusive composition, so `CreateBaseline` MUST fail `COMPOSITION_INVALID`, recording nothing, when any composition validator that runs reports a conflict, answers `valid: false` (even without listing a conflict), or returns a pair verdict `CONFLICT` or `UNKNOWN`; only `COMPATIBLE` and `NOT_APPLICABLE` verdicts let a pair through. Pair verdicts (`pairs: [{a, b, verdict, reason?}]`) MUST name members of the composition; a verdict naming anything else fails the command `EXTENSION_FAILED`. Different opaque resource identities are never taken to mean the members do not overlap: that judgement belongs to the extension that declares the validator.
+
 Extensions add domain rules through composition validators (for example `kv.terminal-values`: two members not ordered relative to each other must not leave a key in different terminal states). Validators return conflicts and facts; they never modify Baselines.

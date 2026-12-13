@@ -25,6 +25,7 @@ fn submit(
         execution: exe,
         lease: lease.id,
         effect: e,
+        idempotency_key: None,
     })
 }
 
@@ -616,6 +617,9 @@ fn cancel_and_fail_are_terminal() {
         .query(Query::ListExecutions {
             pack: Some(pack),
             state: Some(ExecutionState::Failed),
+            work_unit: None,
+            after: None,
+            limit: None,
         })
         .unwrap();
     assert_eq!(list.as_array().unwrap().len(), 1);
@@ -640,6 +644,7 @@ fn observations_are_immutable_objects_with_provenance() {
             }),
             related_resources: vec![kv_resource("k")],
             related_effects: vec![],
+            blob_ref: None,
         })
         .unwrap();
     let obj = h

@@ -6,11 +6,17 @@ use std::str::FromStr;
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-/// The OpenAEVC protocol version implemented by this crate.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 1, 0);
+/// Protocol 0.1, the v0.1.0 release. Its canonical objects, bytes and signatures never change.
+pub const PROTOCOL_0_1: ProtocolVersion = ProtocolVersion::new(0, 1, 0);
 
-/// Range of protocol versions this implementation accepts.
-pub const SUPPORTED_PROTOCOL: VersionRange = VersionRange::new(PROTOCOL_VERSION, PROTOCOL_VERSION);
+/// Protocol 0.2 (`protocol::compat` lists what it adds to 0.1 types).
+pub const PROTOCOL_0_2: ProtocolVersion = ProtocolVersion::new(0, 2, 0);
+
+/// The newest protocol version implemented by this crate: what its clients send.
+pub const PROTOCOL_VERSION: ProtocolVersion = PROTOCOL_0_2;
+
+/// Range of protocol versions this implementation accepts and negotiates (AEVC-VER-0001).
+pub const SUPPORTED_PROTOCOL: VersionRange = VersionRange::new(PROTOCOL_0_1, PROTOCOL_0_2);
 
 /// A `MAJOR.MINOR.PATCH` protocol version. Pre-release/build suffixes are not part of the
 /// protocol version space.

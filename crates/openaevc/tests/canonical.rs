@@ -169,3 +169,43 @@ proptest! {
         let _ = decode(&b);
     }
 }
+
+/// Plan §16.3 / T-02: the committed cross-SDK differential corpus still matches this codec (the
+/// fixture builder's `--check` regenerates it; this asserts it entry by entry in the test run).
+#[test]
+fn differential_corpus_matches_the_rust_codec() {
+    let f: Value = serde_json::from_str(include_str!(
+        "../../../fixtures/canonical/differential.json"
+    ))
+    .unwrap();
+    let values = f["values"].as_array().unwrap();
+    let cases = f["decode"].as_array().unwrap();
+    assert!(values.len() >= 300 && cases.len() >= 1200);
+    let unhex = |s: &str| -> Vec<u8> {
+        (0..s.len() / 2)
+            .map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap())
+            .collect()
+    };
+    for (i, c) in values.iter().enumerate() {
+        let b = encode(&c["json"]).unwrap();
+        assert_eq!(hex(&b), c["cbor_hex"].as_str().unwrap(), "values[{i}]");
+        assert_eq!(decode(&b).unwrap(), c["json"], "values[{i}]");
+    }
+    let (mut valid, mut invalid) = (0, 0);
+    for (i, c) in cases.iter().enumerate() {
+        let b = unhex(c["cbor_hex"].as_str().unwrap());
+        match (c["valid"].as_bool().unwrap(), decode(&b)) {
+            (true, Ok(v)) => {
+                assert_eq!(v, c["json"], "decode[{i}]");
+                assert_eq!(encode(&v).unwrap(), b, "decode[{i}]");
+                valid += 1;
+            }
+            (false, Err(_)) => invalid += 1,
+            (want, got) => panic!(
+                "decode[{i}] {}: expected valid={want}, got {got:?}",
+                c["op"]
+            ),
+        }
+    }
+    assert!(valid > 0 && invalid > 0, "both outcomes in the corpus");
+}

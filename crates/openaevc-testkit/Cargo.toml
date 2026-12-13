@@ -21,6 +21,9 @@ tempfile.workspace = true
 # them out of `openaevc` keeps every local package out of the published crate's manifest.
 [dev-dependencies]
 openaevc = { workspace = true, features = ["full", "fault-injection"] }
+# Revision-2 acceptance scenarios A–T (tests/scenarios/) run the FULL-profile conformance cases.
+openaevc-conformance = { path = "../openaevc-conformance", features = ["fault-injection"] }
+proptest.workspace = true
 rcgen.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true

@@ -18,9 +18,9 @@ openaevcd run --config /etc/openaevc/openaevcd.toml
 | Section | Keys |
 | --- | --- |
 | `[listen]` | `unix_socket` (default `<data_root>/openaevcd.sock`), `tcp` (loopback only), `[listen.tls]` `address`, `certificate`, `private_key` |
-| `[runtime]` | `replay_window_ms`, `checkpoint_interval`, `lease_ms`, `heartbeat_interval_ms`, `audit_denials`, `max_page` |
+| `[runtime]` | `replay_window_ms`, `request_retention_ms` (default 7 days, ≥ 2 × replay window), `checkpoint_interval`, `lease_ms`, `heartbeat_interval_ms`, `audit_denials`, `max_page`, `max_namespace_queue` (default 64: commands that may hold or await one Namespace's writer lock; one more gets `RESOURCE_LIMIT`), `max_blob_total_length` (default 4 GiB: largest `blob_manifest` content admitted), `max_inflight_per_principal` (default 64: requests one caller may have in flight per Namespace; one more is refused for overload before it is processed), `max_inflight_per_namespace` (default 1024: the same, across all callers of a Namespace), `max_staged_bytes_per_principal` (default 8 GiB: chunk-staging reservation per principal and Namespace), `staging_window_ms` (default 24 h: a staging session expires this long after its last activity) |
 | `[storage]` | `durability` (`full`/`normal`), `inline_threshold`, `auto_migrate` |
-| `[extensions]` | `directories`, `deadline_ms`, `max_frame_bytes` |
+| `[extensions]` | `directories`, `deadline_ms` (protocol budget, from the extension's `hello`), `startup_ms` (spawn until `hello`, ADR 0037), `preflight_ms` (host-side artifact verification before startup, default 120000; expiry is `RESOURCE_LIMIT`, `preflight_deadline`), `verify_concurrency` (default 2) and `verify_queue` (default 64; beyond is `RESOURCE_LIMIT`, `verification_busy`), `max_frame_bytes` |
 | `[limits]` | `max_request_bytes`, `request_timeout_ms`, `event_buffer`, `slow_consumer_timeout_ms`, `tick_interval_ms`, `shutdown_grace_ms` |
 | `[telemetry]` | `log_format` (`text`/`json`), `log_level`, `metrics` |
 
@@ -38,7 +38,7 @@ Registered extensions run as child processes with the daemon's OS identity. Open
 
 - `GET /v1/health/live` — process is up.
 - `GET /v1/health/ready` — accepting requests (false while starting or draining).
-- `GET /v1/metrics` — Prometheus text: commands, queries, authorization denials, lost executions, extension invocations and failures.
+- `GET /v1/metrics` — Prometheus text: commands, queries, authorization denials, lost executions, extension invocations and failures, fencing conflicts (`openaevc_fence_conflicts_total`) and requests refused for overload before processing (`openaevc_overload_rejections_volatile_total`: volatile, best-effort, reset at restart, never journalled). Every processed denial is journalled durably before its response.
 - `GET /v1/info` — protocol, contract and implementation versions.
 
 Logs are structured (`tracing`); secrets and payloads are never logged.
@@ -46,6 +46,8 @@ Logs are structured (`tracing`); secrets and payloads are never logged.
 ## Shutdown, backup and restore
 
 `SIGTERM`/`SIGINT` stop accepting connections and drain for `shutdown_grace_ms`. For a consistent backup, stop the daemon and copy the whole data root; the data root is locked (`locks/runtime.lock`) while the daemon runs.
+
+**One host per data root (ADR 0032, proposed).** The lock excludes a second process on the same host only. The data root also records its owning host in `locks/owner`, and an opener on any other host is refused (`CONFLICT`, "multi-host access to one data root is unsupported"). A clean shutdown releases ownership, so a cleanly stopped root can be moved. After a crash, move it only once you are sure no runtime on the old host uses it, and then run `openaevc-migrate take-over <data-root> --from <old host>`. This is a refusal, not a coordinator: multi-host writers are unsupported, including on network filesystems.
 
 ```sh
 openaevc-inspect verify-journal /var/lib/openaevc   # journals, objects and indexes (daemon stopped)

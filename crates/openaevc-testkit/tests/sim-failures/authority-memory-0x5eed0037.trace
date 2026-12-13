@@ -1,0 +1,79 @@
+seed 0x5eed0037
+step 75: Abandon P1 eg=2: model expects OK, runtime answered StaleGeneration: pack cpk_agkb6knk4n6mbkgde5i6wjkhd4 is at generation 1
+
+   0    Advance 6003 ms
+   1 a2 Create                       want Forbidden              got Forbidden
+   2 a1 Create                       want Forbidden              got Forbidden
+   3 a2 Create                       want Forbidden              got Forbidden
+   4 a2 Create                       want Forbidden              got Forbidden
+   5 a2 Create                       want Forbidden              got Forbidden
+   6 a2 Create                       want Forbidden              got Forbidden
+   7    Advance 3000 ms
+   8 a1 Create                       want Forbidden              got Forbidden
+   9 a1 Revoke a2                    want OK                     got OK
+  10 a0 Create                       want Forbidden              got Forbidden
+  11 a0 Create                       want Forbidden              got Forbidden
+  12 a1 Delegate a0/G0 -> p4 ["changepack.*", "execution.cancel", "kv.write", "namespace.read", "verification.run", "evidence.append", "grant.issue", "grant.revoke"] d=0 ttl=60001 want OK                     got OK
+  13 a2 Create                       want Forbidden              got Forbidden
+  14 a2 Revoke a1                    want OK                     got OK
+  15 a1 Create                       want OK                     got OK
+  16 a0 Qualify P0 g=1               want Forbidden              got Forbidden
+  17 a2 Promote P0 g=1               want Forbidden              got Forbidden
+  18    Advance 3000 ms
+  19 a1 Create                       want OK                     got OK
+  20 a2 Quarantine P0                want OK                     got OK
+  21 a1 Reopen P0 eg=1               want Quarantined            got Quarantined
+  22 replay of an accepted envelope
+  23 a2 Promote P0 g=1               want Forbidden              got Forbidden
+  24 a2 AddWork P1 eg=1              want Forbidden              got Forbidden
+  25 a1 Reopen P0 eg=1               want Quarantined            got Quarantined
+  26 a0 Seal P0 eg=1                 want Forbidden              got Forbidden
+  27 a2 Delegate a1/G1 -> p3 ["changepack.*", "execution.start", "execution.cancel", "kv.write", "namespace.read", "object.read", "verification.run", "baseline.create", "evidence.append", "grant.issue", "grant.revoke"] d=0 ttl=6001 packs=["P0"] want CapabilityRevoked      got CapabilityRevoked
+  28 a1 Seal P1 eg=1                 want OK                     got OK
+  29 a2 AddWork P0 eg=1              want Forbidden              got Forbidden
+  30 a0 AddWork P0 eg=1              want Forbidden              got Forbidden
+  31 a2 Abandon P0 eg=1              want Forbidden              got Forbidden
+  32 a0 Depend P0 eg=1 on P1         want Forbidden              got Forbidden
+  33 a2 Release P0                   want OK                     got OK
+  34 a0 Seal P0 eg=1                 want Forbidden              got Forbidden
+  35 a2 Delegate a1/G1 -> p5 ["changepack.*", "execution.start", "execution.cancel", "kv.write", "namespace.read", "object.read", "verification.run", "baseline.create", "evidence.append", "grant.issue", "grant.revoke"] d=1 ttl=15002 want CapabilityRevoked      got CapabilityRevoked
+  36 a0 Seal P1 eg=1                 want Forbidden              got Forbidden
+  37 a2 Qualify P1 g=1               want Forbidden              got Forbidden
+  38 a0 Seal P1 eg=1                 want Forbidden              got Forbidden
+  39 a1 Quarantine P1                want OK                     got OK
+  40 a0 RevokeGrant a0 G3            want OK                     got OK
+  41    Advance 3000 ms
+  42 a1 Create                       want CapabilityRevoked      got CapabilityRevoked
+  43 a1 Qualify P1 g=1               want CapabilityRevoked      got CapabilityRevoked
+  44    Advance 9999 ms
+  45 a0 Delegate a1/G1 -> p3 ["changepack.*", "execution.start", "kv.write", "namespace.read", "object.read", "verification.run", "baseline.create", "evidence.append", "grant.revoke"] d=0 ttl=3600001 packs=["P0", "P1"] want CapabilityRevoked      got CapabilityRevoked
+  46 a1 Seal P0 eg=1                 want CapabilityRevoked      got CapabilityRevoked
+  47 a2 AddWork P0 eg=2              want Forbidden              got Forbidden
+  48 a0 Revoke a0                    want OK                     got OK
+  49 a0 Depend P1 eg=1 on P1         want Forbidden              got Forbidden
+  50 a2 Promote P0 g=2               want Forbidden              got Forbidden
+  51 a1 Promote P1 g=1               want CapabilityRevoked      got CapabilityRevoked
+  52 a0 Regrant a1                   want OK                     got OK
+  53 a1 AddWork P0 eg=1              want CapabilityRevoked      got CapabilityRevoked
+  54 a2 AddWork P1 eg=1              want Forbidden              got Forbidden
+  55 a1 Create                       want CapabilityRevoked      got CapabilityRevoked
+  56 a1 Regrant a0                   want OK                     got OK
+  57 a2 AddWork P1 eg=1              want Forbidden              got Forbidden
+  58 a0 Reopen P1 eg=1               want Forbidden              got Forbidden
+  59 a2 AddWork P0 eg=1              want Forbidden              got Forbidden
+  60 a2 AddWork P0 eg=1              want Forbidden              got Forbidden
+  61 a2 AddWork P1 eg=1              want Forbidden              got Forbidden
+  62 a0 Promote P1 g=1               want Forbidden              got Forbidden
+  63 a2 RevokeGrant a0 G3            want AlreadyExists          got AlreadyExists
+  64 a1 Seal P0 eg=1                 want CapabilityRevoked      got CapabilityRevoked
+  65 a2 AddWork P1 eg=1              want Forbidden              got Forbidden
+  66 a1 Abandon P0 eg=1              want CapabilityRevoked      got CapabilityRevoked
+  67 a2 Reopen P1 eg=1               want Forbidden              got Forbidden
+  68 a1 AddWork P0 eg=1              want CapabilityRevoked      got CapabilityRevoked
+  69 a2 Promote P1 g=2               want Forbidden              got Forbidden
+  70 replay of an accepted envelope
+  71 a2 AddWork P1 eg=1              want Forbidden              got Forbidden
+  72 a1 Qualify P1 g=1               want CapabilityRevoked      got CapabilityRevoked
+  73 a1 Gate kv.expect=PASS          want OK                     got OK
+  74 a0 Delegate a1/G4 -> p5 ["changepack.*", "execution.start", "kv.write", "namespace.read", "object.read", "verification.run", "evidence.append", "grant.issue", "grant.revoke"] d=1 ttl=6001 packs=["P1"] want OK                     got OK
+  75 a2 Abandon P1 eg=2              want OK                     got StaleGeneration

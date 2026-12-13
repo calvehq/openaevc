@@ -35,7 +35,7 @@ jobs:
           cargo run -q --locked -p generate-sdks -- --check
           cargo run -q --locked -p fixture-builder -- --check
           python3 tooling/release-check/check.py --markers
-          python3 tooling/release-check/coverage.py
+          python3 tooling/release-check/coverage.py --release
       - run: cargo test --workspace --all-features --locked
       - run: cargo publish -p openaevc --locked --dry-run
       # Scenario K: the release daemon from a clean data root passes FULL conformance remotely,

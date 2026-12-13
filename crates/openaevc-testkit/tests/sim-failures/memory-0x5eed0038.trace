@@ -1,0 +1,15 @@
+seed 0x5eed0038
+step 11: Submit X0 b=None: model expects OK, runtime answered ExtensionFailed: extension did not start (send hello) within its startup budget
+
+   0 a2 Create                       want OK                     got OK
+   1 a3 Seal P0 eg=2                 want StaleGeneration        got StaleGeneration
+   2 a0 AddWork P0 eg=1              want OK                     got OK
+   3 a2 Promote P0 g=2               want NotQualified           got NotQualified
+   4 a1 Qualify P0 g=2               want InvalidTransition      got InvalidTransition
+   5 replay of an accepted envelope
+   6 a0 Start P0 eg=2                want OK                     got OK
+   7 replay of an accepted envelope
+   8 a1 Promote P0 g=1               want NotQualified           got NotQualified
+   9 a1 Promote P0 g=2               want NotQualified           got NotQualified
+  10 a2 Seal P0 eg=2                 want Conflict               got Conflict
+  11 a0 Submit X0 b=None             want OK                     got ExtensionFailed

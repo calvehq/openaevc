@@ -47,6 +47,11 @@ pub(crate) fn limits(tx: &Tx<'_>) -> HostLimits {
     HostLimits {
         max_frame: tx.rt.config.max_extension_frame,
         deadline: Duration::from_millis(tx.rt.config.extension_deadline_ms),
+        startup: Duration::from_millis(tx.rt.config.extension_startup_ms),
+        preflight: Duration::from_millis(tx.rt.config.extension_preflight_ms),
+        exec_cache: tx.rt.exec_cache.clone(),
+        runner: tx.rt.config.extension_runner.clone(),
+        native_quota: tx.rt.config.extension_quota.clone(),
         ..HostLimits::default()
     }
 }
@@ -92,6 +97,15 @@ pub(crate) struct Collected {
     pub logs: Vec<Value>,
 }
 
+/// Host-call recording of a contract-0.2 `apply_effect` (AEVC-EXT-0013). Resource content is
+/// never inline: entries reference `contents[i]` until the caller stores it as a blob.
+#[derive(Debug, Default)]
+pub(crate) struct Recording {
+    pub entries: Vec<crate::protocol::TranscriptEntry>,
+    pub contents: Vec<Vec<u8>>,
+    pub entropy_bytes: usize,
+}
+
 struct Calls<'a> {
     scope: &'a [ResourceRef],
     prior: &'a [AppliedEffect],
@@ -100,6 +114,7 @@ struct Calls<'a> {
     /// The invocation's deadline: a `process.execute` child never outlives it.
     deadline: std::time::Instant,
     collected: Collected,
+    recording: Option<Recording>,
 }
 
 const MAX_EVIDENCE: usize = 16;
@@ -107,6 +122,51 @@ const MAX_PROCESS_OUTPUT: usize = 1024 * 1024;
 
 impl HostCallHandler for Calls<'_> {
     fn handle(&mut self, call: &HostCall) -> std::result::Result<Value, CallError> {
+        let r = self.serve(call);
+        if let Some(rec) = &mut self.recording {
+            record(rec, call, &r);
+        }
+        r
+    }
+}
+
+/// Appends one transcript entry. A privilege denial aborts the invocation and records nothing.
+fn record(rec: &mut Recording, call: &HostCall, r: &std::result::Result<Value, CallError>) {
+    let (request, confidentiality) = crate::extension::replay::transcript_request(call);
+    if let HostCall::EntropyRandom { len } = call {
+        rec.entropy_bytes += *len as usize;
+    }
+    let response = match r {
+        Err(CallError::Denied(_)) => return,
+        Err(CallError::Failed(e)) => json!({"error": e.code}),
+        Ok(v) => match call {
+            HostCall::ResourceRead { .. } => {
+                let bytes = serde_json::to_vec(v).unwrap_or_default();
+                rec.contents.push(bytes);
+                json!({"content_index": rec.contents.len() - 1})
+            }
+            HostCall::ClockNow {} => json!({"value": v}),
+            HostCall::EntropyRandom { .. } => json!({"bytes": v}),
+            HostCall::Log { .. } => json!({}),
+            _ => json!({"value": v}),
+        },
+    };
+    let confidentiality = if response.get("error").is_some() {
+        "PUBLIC"
+    } else {
+        confidentiality
+    };
+    rec.entries.push(crate::protocol::TranscriptEntry {
+        seq: rec.entries.len() as u32,
+        call: call.name().into(),
+        request,
+        response,
+        confidentiality: confidentiality.into(),
+    });
+}
+
+impl Calls<'_> {
+    fn serve(&mut self, call: &HostCall) -> std::result::Result<Value, CallError> {
         let fail = |code: &str, m: &str| Err(CallError::Failed(WireError::new(code, m)));
         match call {
             HostCall::ResourceRead { resource } => {
@@ -200,8 +260,187 @@ impl HostCallHandler for Calls<'_> {
     }
 }
 
+/// One finished extension invocation.
+pub(crate) struct Invocation {
+    pub output: Value,
+    pub collected: Collected,
+    pub extension: ExtensionRef,
+    pub info: crate::protocol::InvocationProvenance,
+    /// Contract-0.2 `apply_effect` only.
+    pub recording: Option<Recording>,
+}
+
+/// Capabilities an invocation of `op` may be granted for this registration (AEVC-EXT-0005):
+/// contract-0.2 and unapproved contract-0.1 `apply_effect` get only candidate-local reads.
+fn grantable(rec: &ExtensionRecord, op: &Operation) -> &'static [HostCapability] {
+    match op {
+        Operation::ApplyEffect { .. }
+            if rec.contract < crate::protocol::CONTRACT_VERSION && rec.legacy_external_apply =>
+        {
+            crate::extension::wire::LEGACY_APPLY_CAPABILITIES
+        }
+        _ => op.allowed_capabilities(),
+    }
+}
+
+/// A fresh invocation identifier.
+pub(crate) fn invocation_id(tx: &Tx<'_>) -> String {
+    format!(
+        "inv_{}",
+        &crate::crypto::sha256(&tx.rt.ids.next_bytes()).hex()[..26]
+    )
+}
+
+/// The runner `rec` actually runs under: T1 for a WASM artifact, otherwise the host's native
+/// runner (AEVC-EXT-0015/0016).
+pub(crate) fn runner_of(tx: &Tx<'_>, rec: &ExtensionRecord) -> host::Runner {
+    host::effective_runner(
+        &tx.rt.config.extension_runner,
+        std::path::Path::new(&rec.program),
+    )
+}
+
+/// Runner policy (AEVC-EXT-0015): operations the Namespace host requires confined never run
+/// unconfined, and an unconfined runner needs the registration's explicit approval.
+pub(crate) fn check_runner(tx: &Tx<'_>, rec: &ExtensionRecord, op: &Operation) -> Result<()> {
+    let runner = runner_of(tx, rec);
+    if runner.confines() {
+        return Ok(());
+    }
+    if tx
+        .rt
+        .config
+        .confinement_required
+        .iter()
+        .any(|o| o == op.name())
+    {
+        return Err(ProtocolError::new(
+            ErrorCode::SandboxUnavailable,
+            format!(
+                "{} requires a confining runner; this host runs extensions unconfined",
+                op.name()
+            ),
+        ));
+    }
+    if !rec.approve_unconfined {
+        return Err(ProtocolError::new(
+            ErrorCode::SandboxUnavailable,
+            format!(
+                "extension {} was not approved to run unconfined on this host",
+                rec.manifest.id
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// The side-effect class an invocation of `op` would have (AEVC-EXT-0014): `none` only under a
+/// confining runner with no external capability granted.
+pub(crate) fn predicted_class(
+    tx: &Tx<'_>,
+    rec: &ExtensionRecord,
+    op: &Operation,
+) -> crate::protocol::SideEffectClass {
+    if !runner_of(tx, rec).confines() {
+        return crate::protocol::SideEffectClass::External;
+    }
+    let granted: Vec<HostCapability> = grantable(rec, op)
+        .iter()
+        .copied()
+        .filter(|c| rec.manifest.host_capabilities.contains(c) && rec.approved.contains(c))
+        .collect();
+    crate::protocol::SideEffectClass::of_grants(&granted)
+}
+
+/// Durably records an external-class invocation as STARTED in its own commit, before the
+/// process is spawned (AEVC-EXT-0014). If the command later fails to commit, the runtime marks
+/// it INDETERMINATE; a crash leaves it STARTED and startup recovery marks it INDETERMINATE.
+pub(crate) fn begin_invocation(tx: &mut Tx<'_>, rec: records::InvocationRecord) -> Result<()> {
+    // The preflight ran unlocked (ADR 0037 step 7d). A change of the Namespace meanwhile must
+    // reach the command's fence, not be absorbed by the head refresh below: refuse before
+    // journaling anything, so the command is re-run (nothing external has run yet).
+    if tx.was_unlocked() && !tx.head_is_current()? {
+        return Err(ProtocolError::new(
+            ErrorCode::Conflict,
+            "the Namespace changed while the extension artifact was verified",
+        ));
+    }
+    let mut t = Tx::new(tx.rt, tx.ns, tx.rt.runtime_principal)?;
+    t.now = tx.now;
+    t.request_id = tx.request_id;
+    t.actor = tx.actor;
+    t.put(
+        records::INVOCATION_LATEST,
+        &records::invocation_latest_key(&tx.ns, rec.pack, rec.generation, &rec.verifier),
+        &rec.id,
+    )?;
+    t.put(records::INVOCATION, &records::key(&tx.ns, &rec.id), &rec)?;
+    t.emit(
+        "extension.invocation_started",
+        json!({"invocation": rec.id, "pack": rec.pack, "generation": rec.generation, "verifier": rec.verifier, "rerun_of": rec.rerun_of}),
+        vec![rec.pack.to_string(), rec.id.clone()],
+    );
+    let events = t.finish_events()?;
+    let batch = t.into_batch(events)?;
+    tx.rt.store.commit(batch)?;
+    tx.rt.notify.send_modify(|v| *v += 1);
+    tx.refresh_head()?;
+    tx.started_invocations.push(rec.id);
+    Ok(())
+}
+
+/// Marks an invocation COMPLETED in the committing command (with its result).
+pub(crate) fn complete_invocation(
+    tx: &mut Tx<'_>,
+    id: &str,
+    result: crate::protocol::Digest,
+) -> Result<()> {
+    let key = records::key(&tx.ns, id);
+    let mut rec: records::InvocationRecord = tx.require(records::INVOCATION, &key, "invocation")?;
+    rec.state = "COMPLETED".into();
+    rec.result = Some(result);
+    tx.put(records::INVOCATION, &key, &rec)?;
+    Ok(())
+}
+
+/// Marks STARTED invocations INDETERMINATE in their own commit: they may have had external side
+/// effects but produced no committed result. They are never retried automatically.
+pub(crate) fn mark_indeterminate(
+    rt: &crate::runtime::Shared,
+    ns: crate::protocol::NamespaceId,
+    ids: &[String],
+    reason: &str,
+) -> Result<()> {
+    let mut t = Tx::new(rt, ns, rt.runtime_principal)?;
+    for id in ids {
+        let key = records::key(&ns, id);
+        let Some(mut rec) = t.get::<records::InvocationRecord>(records::INVOCATION, &key)? else {
+            continue;
+        };
+        if rec.state != "STARTED" {
+            continue;
+        }
+        rec.state = "INDETERMINATE".into();
+        t.put(records::INVOCATION, &key, &rec)?;
+        t.emit(
+            "extension.invocation_indeterminate",
+            json!({"invocation": id, "pack": rec.pack, "generation": rec.generation, "verifier": rec.verifier, "reason": reason}),
+            vec![rec.pack.to_string(), id.clone()],
+        );
+    }
+    if t.event_count() == 0 {
+        return Ok(());
+    }
+    let events = t.finish_events()?;
+    let batch = t.into_batch(events)?;
+    rt.store.commit(batch)?;
+    rt.notify.send_modify(|v| *v += 1);
+    Ok(())
+}
+
 /// Invokes an operation on a registered extension. The artifact is re-hashed before every
-/// spawn; a changed binary fails with `EXTENSION_INCOMPATIBLE`.
+/// spawn; a changed binary fails with `EXTENSION_INCOMPATIBLE`. Contract-0.2 `apply_effect`
+/// host calls are recorded (AEVC-EXT-0013).
 pub(crate) fn invoke(
     tx: &Tx<'_>,
     rec: &ExtensionRecord,
@@ -209,25 +448,55 @@ pub(crate) fn invoke(
     config: Option<&Value>,
     scope: &[ResourceRef],
     prior: &[AppliedEffect],
-) -> Result<(Value, Collected, ExtensionRef)> {
-    let program = PathBuf::from(&rec.program);
-    let digest = host::artifact_digest(&program).map_err(|_| {
-        ProtocolError::new(
-            ErrorCode::ExtensionIncompatible,
-            format!("extension {} artifact is unavailable", rec.manifest.id),
-        )
-    })?;
-    if digest != rec.manifest.artifact_digest {
-        return Err(ProtocolError::new(
-            ErrorCode::ExtensionIncompatible,
-            format!(
-                "extension {} artifact changed since registration",
-                rec.manifest.id
-            ),
-        ));
+) -> Result<Invocation> {
+    invoke_as(
+        tx,
+        rec,
+        op,
+        config,
+        scope,
+        prior,
+        invocation_id(tx),
+        None,
+        None,
+    )
+}
+
+/// Host-side preflight of a registered artifact (AEVC-EXT-0008/0021), outside the runtime lock
+/// (D7). A caller that journals an `external` invocation before it starts runs this first, so
+/// a refusal here (`EXTENSION_INCOMPATIBLE`, `RESOURCE_LIMIT`) is never an external invocation
+/// and never becomes INDETERMINATE (AEVC-EXT-0014).
+pub(crate) fn preflight(tx: &Tx<'_>, rec: &ExtensionRecord) -> Result<host::Prepared> {
+    let ep = entrypoint(rec);
+    let lim = limits(tx);
+    tx.unlocked(crate::protocol::SideEffectClass::None, || {
+        host::prepare(&ep, &lim)
+    })?
+    .map_err(|e| e.into_protocol(&rec.manifest.id))
+}
+
+fn entrypoint(rec: &ExtensionRecord) -> Entrypoint {
+    Entrypoint {
+        program: PathBuf::from(&rec.program),
+        args: rec.manifest.entrypoint.args.clone(),
+        pinned: Some(rec.manifest.artifact_digest),
     }
-    let granted: Vec<HostCapability> = op
-        .allowed_capabilities()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn invoke_as(
+    tx: &Tx<'_>,
+    rec: &ExtensionRecord,
+    op: Operation,
+    config: Option<&Value>,
+    scope: &[ResourceRef],
+    prior: &[AppliedEffect],
+    invocation_id: String,
+    rerun_of: Option<String>,
+    prepared: Option<host::Prepared>,
+) -> Result<Invocation> {
+    check_runner(tx, rec, &op)?;
+    let granted: Vec<HostCapability> = grantable(rec, &op)
         .iter()
         .copied()
         .filter(|c| {
@@ -236,6 +505,15 @@ pub(crate) fn invoke(
                 && host::SUPPORTED_HOST_CAPABILITIES.contains(c)
         })
         .collect();
+    let runner = runner_of(tx, rec);
+    let class = if runner.confines() {
+        crate::protocol::SideEffectClass::of_grants(&granted)
+    } else {
+        // An unconfined native process can reach the outside without any host call.
+        crate::protocol::SideEffectClass::External
+    };
+    let records = matches!(op, Operation::ApplyEffect { .. })
+        && rec.contract >= crate::protocol::CONTRACT_VERSION;
     let mut calls = Calls {
         scope,
         prior,
@@ -243,15 +521,49 @@ pub(crate) fn invoke(
         now: tx.now.to_string(),
         deadline: std::time::Instant::now() + limits(tx).deadline,
         collected: Collected::default(),
+        recording: records.then(Recording::default),
     };
-    let ep = Entrypoint {
-        program,
-        args: rec.manifest.entrypoint.args.clone(),
-    };
-    let result = host::invoke(&ep, &limits(tx), &rec.manifest, op, granted, &mut calls);
+    let ep = entrypoint(rec);
+    let lim = limits(tx);
+    // Verifying the artifact and running the process touch no runtime state: other Namespaces
+    // and queries proceed meanwhile (D7). The command revalidates before it commits. The host
+    // runs only bytes that hash to the pinned digest (AEVC-EXT-0021), so that digest is the
+    // executed artifact's.
+    let digest = rec.manifest.artifact_digest;
+    let result = tx.unlocked(class, || {
+        let prepared = match prepared {
+            Some(p) => p,
+            None => host::prepare(&ep, &lim)?,
+        };
+        host::invoke_prepared(
+            prepared,
+            &lim,
+            &rec.manifest,
+            op,
+            granted.clone(),
+            &mut calls,
+        )
+    })?;
     tx.rt.metrics.extension(result.is_ok());
     let result = result.map_err(|e| e.into_protocol(&rec.manifest.id))?;
-    Ok((result.output, calls.collected, rec.reference()))
+    Ok(Invocation {
+        output: result.output,
+        collected: calls.collected,
+        extension: rec.reference(),
+        info: crate::protocol::InvocationProvenance {
+            invocation_id,
+            contract: rec.contract,
+            manifest_digest: rec.manifest_digest,
+            artifact_digest: digest,
+            granted_capabilities: granted,
+            side_effect_class: class,
+            runner: runner.name().into(),
+            attempt: 1,
+            rerun_of,
+            legacy_contract_0_1: rec.contract < crate::protocol::CONTRACT_VERSION,
+        },
+        recording: calls.recording,
+    })
 }
 
 /// Decodes an extension output strictly into the expected type.
@@ -275,14 +587,45 @@ pub(crate) fn decode<T: serde::de::DeserializeOwned + serde::Serialize>(
     })
 }
 
-/// IDs of every extension registered in the Namespace (active or not): the fact-ownership
-/// registry of AEVC-POL-0008.
-pub(crate) fn registered_ids(tx: &Tx<'_>) -> Result<Vec<String>> {
+/// The fact namespace of a registration: its ID under contract 0.1, the declared
+/// `fact_namespace` (or the ID) under contract 0.2 (AEVC-POL-0008/0009).
+pub(crate) fn fact_namespace(rec: &ExtensionRecord) -> String {
+    match &rec.manifest.fact_namespace {
+        Some(ns) if rec.contract >= crate::protocol::CONTRACT_VERSION => ns.clone(),
+        _ => rec.manifest.id.clone(),
+    }
+}
+
+/// `(fact namespace, extension ID)` of every extension registered in the Namespace (active or
+/// not): the fact-ownership registry of AEVC-POL-0008.
+pub(crate) fn fact_registry(tx: &Tx<'_>) -> Result<Vec<(String, String)>> {
     Ok(tx
         .peek_list::<ExtensionRecord>(records::EXTENSION, &records::prefix(&tx.ns))?
         .into_iter()
-        .map(|(_, r)| r.manifest.id)
+        .map(|(_, r)| (fact_namespace(&r), r.manifest.id))
         .collect())
+}
+
+/// The registered extension owning `fact`: the longest segment-boundary namespace match.
+pub(crate) fn fact_owner<'r>(registry: &'r [(String, String)], fact: &str) -> Option<&'r str> {
+    let ns = names::fact_owner(registry.iter().map(|(n, _)| n.as_str()), fact)?;
+    registry
+        .iter()
+        .find(|(n, _)| n == ns)
+        .map(|(_, id)| id.as_str())
+}
+
+/// An extension output that decodes but violates the operation's contract.
+pub(crate) fn output_invalid(producer: &str, why: String) -> ProtocolError {
+    ProtocolError::new(
+        ErrorCode::ExtensionFailed,
+        format!("extension {producer} returned invalid output: {why}"),
+    )
+    .with_extension_error(crate::protocol::ExtensionErrorInfo {
+        extension_id: producer.to_owned(),
+        code: "malformed_output".into(),
+        message: why,
+    })
 }
 
 pub(crate) fn fact_refused(producer: &str, why: String) -> ProtocolError {
@@ -304,7 +647,7 @@ pub(crate) fn fact_refused(producer: &str, why: String) -> ProtocolError {
 /// Nothing is ever resolved last-write-wins.
 pub(crate) fn admit_facts(
     producer: &str,
-    registry: &[String],
+    registry: &[(String, String)],
     output: Facts,
     emitted: Vec<(String, FactValue)>,
 ) -> Result<Facts> {
@@ -325,7 +668,7 @@ pub(crate) fn admit_facts(
                 format!("{k} is under a runtime-reserved prefix"),
             ));
         }
-        let owner = names::fact_owner(registry.iter().map(String::as_str), &k);
+        let owner = fact_owner(registry, &k);
         if owner != Some(producer) {
             return Err(fact_refused(
                 producer,

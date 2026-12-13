@@ -1,0 +1,20 @@
+seed 0xda3e0001
+step 16: N0 Seal P1 eg=1: model expects OK, daemon answered Internal: transport: request timed out
+
+   0 a1 N0 Create                      want OK                     got OK (717 ms)
+   1 a2 N0 Abandon P0 eg=1             want OK                     got OK (1820 ms)
+   2 a0 N0 Qualify P0 g=1              want InvalidTransition      got InvalidTransition (5 ms)
+   3 a2 N0 Reopen P0 eg=1              want InvalidTransition      got InvalidTransition (3 ms)
+   4 a0 N0 AddWork P0 eg=1             want InvalidTransition      got InvalidTransition (3 ms)
+   5 a1 N0 Seal P0 eg=1                want InvalidTransition      got InvalidTransition (3 ms)
+   6 a0 N0 Qualify P0 g=1              want InvalidTransition      got InvalidTransition (4 ms)
+   7 a0 N0 Reopen P0 eg=1              want InvalidTransition      got InvalidTransition (3 ms)
+   8 a0 N0 AddWork P0 eg=1             want InvalidTransition      got InvalidTransition (3 ms)
+   9 a0 N0 Seal P0 eg=1                want InvalidTransition      got InvalidTransition (3 ms)
+  10 a2 N0 Reopen P0 eg=1              want InvalidTransition      got InvalidTransition (3 ms)
+  11 a2 N0 AddWork P0 eg=1             want InvalidTransition      got InvalidTransition (3 ms)
+  12 a1 N0 Seal P0 eg=1                want InvalidTransition      got InvalidTransition (3 ms)
+  13 a2 N0 Qualify P0 g=1              want InvalidTransition      got InvalidTransition (4 ms)
+  14 a1 N0 Create                      want OK                     got OK (130 ms)
+  15 a0 N0 AddWork P0 eg=1             want InvalidTransition      got InvalidTransition (3 ms)
+  16 a1 N0 Seal P1 eg=1                want OK                     got Internal (60001 ms)

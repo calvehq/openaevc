@@ -28,6 +28,7 @@ Identifiers are never reused or renumbered. A withdrawn requirement keeps its ID
 | XCH  | object-exchange.md      | REC  | recovery.md     |
 | ERR  | errors.md               | VER  | versioning.md   |
 | SEC  | security-model.md       | CONF | conformance.md  |
+| QRY  | queries.md *(v0.2)*     |      |                 |
 
 ## Architectural principles (informative summary)
 

@@ -10,12 +10,17 @@
 //! matters.
 #![forbid(unsafe_code)]
 
+pub(crate) mod derived;
+mod inspect;
+pub use derived::{index_drop, index_rebuild, index_status, index_verify};
 mod ext;
 mod handlers;
+mod locks;
 mod metrics;
 mod queries;
 mod records;
 mod recovery;
+pub mod reserved;
 mod tx;
 mod view;
 
@@ -30,7 +35,7 @@ use crate::protocol::{
     err, Command, CommandEnvelope, CommandReceipt, CommandResult, Digest, Envelope, ErrorCode,
     Event, EventFilter, ImplementationInfo, Namespace, NamespaceId, ObjectKind, Principal,
     PrincipalId, PrincipalKind, ProtocolError, PublicKey, Query, QueryEnvelope, Receipt, RequestId,
-    ResourceRef, RuntimeInfo, RuntimeInstanceId, SUPPORTED_CONTRACT, SUPPORTED_PROTOCOL,
+    ResourceRef, RuntimeInfo, RuntimeInstanceId, Timestamp, SUPPORTED_CONTRACT, SUPPORTED_PROTOCOL,
 };
 use crate::store::{RequestRecord, Store};
 use serde::Serialize;
@@ -55,6 +60,13 @@ pub struct RuntimeConfig {
     pub admins: Vec<Admin>,
     /// Accepted clock skew / replay window for request envelopes.
     pub replay_window_ms: u64,
+    /// Retention horizon R for request records (AEVC-AUTH-0008): an identical envelope retried
+    /// within R returns its stored receipt; a request ID older than R is refused. At least twice
+    /// the replay window.
+    pub request_retention_ms: u64,
+    /// Per-caller quota on retained request records (AEVC-AUTH-0008): a new command from a caller
+    /// at the quota fails with `RESOURCE_LIMIT` until pruning frees records.
+    pub max_requests_per_caller: u64,
     /// A signed journal checkpoint is written every this many events per Namespace.
     pub checkpoint_interval: u64,
     /// Record `authorization.denied` events for authenticated denials.
@@ -64,10 +76,46 @@ pub struct RuntimeConfig {
     pub heartbeat_interval_ms: u64,
     /// Directories extension entrypoints may be registered from.
     pub extension_dirs: Vec<PathBuf>,
+    /// Protocol budget of one extension exchange, from its `hello` until it completes.
     pub extension_deadline_ms: u64,
+    /// Startup budget of an extension process, from spawning until its `hello` (ADR 0037).
+    pub extension_startup_ms: u64,
+    /// Host-side preflight budget of one invocation: waiting for a verification slot and
+    /// verifying the artifact, before the startup budget (ADR 0037).
+    pub extension_preflight_ms: u64,
+    /// Bounds of concurrent artifact verifications and of those waiting (ADR 0037).
+    pub extension_verify: crate::extension::artifact::VerifyLimits,
     pub max_extension_frame: usize,
     /// Upper bound for paginated query results.
     pub max_page: u32,
+    /// Host-selected extension runner (AEVC-EXT-0015).
+    pub extension_runner: crate::extension::host::Runner,
+    /// Operations (`validate_effect`, `apply_effect`, `verify`, `evaluate`, `compose`) that may
+    /// only run under a confining runner; with an unconfined runner they fail
+    /// `SANDBOX_UNAVAILABLE` (no fallback).
+    pub confinement_required: Vec<String>,
+    /// OS resource limits for native extension processes (AEVC-EXT-0015); `None`: none beyond
+    /// the deadline and frame limits.
+    pub extension_quota: Option<crate::extension::host::NativeQuota>,
+    /// Extension-defined operations this host can invoke, as `namespace/name@contract_version`
+    /// (AEVC-EXT-0017, ADR 0028). Only an embedder that invokes them through
+    /// `extension::host::invoke_operation` offers any; the daemon offers none.
+    pub offered_operations: Vec<String>,
+    /// Commands that may hold or await one Namespace's writer lock; one more fails with
+    /// `RESOURCE_LIMIT` (backpressure; D7, ADR 0026).
+    pub max_namespace_queue: usize,
+    /// Largest `blob_manifest` `total_length` admitted (AEVC-XCH-0005; default 4 GiB, never
+    /// more than `chunk_size × 65 536`).
+    pub max_blob_total_length: u64,
+    /// Requests one authenticated caller may have in flight per Namespace; one more is refused
+    /// for overload before its authorization is evaluated (`RESOURCE_LIMIT`; ADR 0026).
+    pub max_inflight_per_principal: usize,
+    /// Requests in flight per Namespace across all callers (same overload refusal beyond).
+    pub max_inflight_per_namespace: usize,
+    /// Bytes one principal's staging sessions may reserve per Namespace (AEVC-XCH-0007).
+    pub max_staged_bytes_per_principal: u64,
+    /// A staging session expires this long after its last activity (AEVC-XCH-0007).
+    pub staging_window_ms: u64,
 }
 
 impl Default for RuntimeConfig {
@@ -75,14 +123,29 @@ impl Default for RuntimeConfig {
         RuntimeConfig {
             admins: vec![],
             replay_window_ms: 300_000,
+            request_retention_ms: 7 * 24 * 3600 * 1000,
+            max_requests_per_caller: 1_000_000,
             checkpoint_interval: 1000,
             audit_denials: true,
             lease_ms: 30_000,
             heartbeat_interval_ms: 10_000,
             extension_dirs: vec![],
             extension_deadline_ms: 10_000,
+            extension_startup_ms: 10_000,
+            extension_preflight_ms: 120_000,
+            extension_verify: Default::default(),
             max_extension_frame: 4 * 1024 * 1024,
             max_page: 1000,
+            extension_runner: crate::extension::host::Runner::Unconfined,
+            confinement_required: vec![],
+            extension_quota: None,
+            offered_operations: vec![],
+            max_namespace_queue: 64,
+            max_blob_total_length: 4 << 30,
+            max_inflight_per_principal: 64,
+            max_inflight_per_namespace: 1024,
+            max_staged_bytes_per_principal: 8 << 30,
+            staging_window_ms: 24 * 3600 * 1000,
         }
     }
 }
@@ -116,6 +179,9 @@ pub(crate) struct Shared {
     pub config: RuntimeConfig,
     pub notify: tokio::sync::watch::Sender<u64>,
     pub metrics: Metrics,
+    /// Verified copies of pinned native extension artifacts (AEVC-EXT-0021); removed with the
+    /// runtime.
+    pub exec_cache: Arc<crate::extension::artifact::ExecCache>,
 }
 
 /// Authenticated request context handed to handlers.
@@ -154,7 +220,13 @@ impl Subscription {
 
 pub struct Runtime {
     shared: Shared,
+    /// Runtime-wide state and consistent reads; released during extension processes (`locks`).
     lock: Mutex<()>,
+    /// Per-Namespace writer locks, always taken before `lock`.
+    ns_locks: locks::NamespaceLocks,
+    last_prune: Mutex<Option<Timestamp>>,
+    /// Cached retained-request counts per caller (quota); cleared whenever records are pruned.
+    request_counts: Mutex<std::collections::HashMap<PrincipalId, u64>>,
 }
 
 impl std::fmt::Debug for Runtime {
@@ -176,6 +248,51 @@ impl Runtime {
     /// Opens the runtime over a store and runs startup recovery (spec/recovery.md). Fails closed
     /// if authoritative state integrity cannot be established.
     pub fn open(deps: RuntimeDeps, config: RuntimeConfig) -> Result<Self> {
+        const OPERATIONS: &[&str] = &[
+            "validate_effect",
+            "apply_effect",
+            "verify",
+            "evaluate",
+            "compose",
+        ];
+        if let Some(op) = config
+            .confinement_required
+            .iter()
+            .find(|o| !OPERATIONS.contains(&o.as_str()))
+        {
+            return Err(err::invalid(format!(
+                "confinement_required names unknown operation {op:?}"
+            )));
+        }
+        if let crate::extension::host::Runner::Bubblewrap { program } = &config.extension_runner {
+            if !program.is_file() {
+                return Err(ProtocolError::new(
+                    ErrorCode::SandboxUnavailable,
+                    "the configured bubblewrap runner is not installed",
+                ));
+            }
+        }
+        if let Some(q) = &config.extension_quota {
+            if !q.prlimit.is_file() {
+                return Err(ProtocolError::new(
+                    ErrorCode::SandboxUnavailable,
+                    "extension quotas are configured but prlimit is not installed",
+                ));
+            }
+        }
+        if config.request_retention_ms < config.replay_window_ms.saturating_mul(2) {
+            return Err(err::invalid(
+                "request_retention_ms must be at least twice replay_window_ms",
+            ));
+        }
+        let ns_locks = locks::NamespaceLocks::new(
+            config.max_namespace_queue,
+            config.max_inflight_per_principal,
+            config.max_inflight_per_namespace,
+        );
+        let exec_cache = Arc::new(crate::extension::artifact::ExecCache::with_limits(
+            config.extension_verify,
+        ));
         let shared = Shared {
             instance: deps.ids.next(),
             store: deps.store,
@@ -186,10 +303,14 @@ impl Runtime {
             config,
             notify: tokio::sync::watch::channel(0).0,
             metrics: Metrics::default(),
+            exec_cache,
         };
         let rt = Runtime {
             shared,
             lock: Mutex::new(()),
+            ns_locks,
+            last_prune: Mutex::new(None),
+            request_counts: Mutex::new(std::collections::HashMap::new()),
         };
         {
             let _g = rt.guard()?;
@@ -198,10 +319,27 @@ impl Runtime {
         Ok(rt)
     }
 
+    fn gate(&self, writer_of: Option<NamespaceId>) -> Result<locks::Gate<'_>> {
+        locks::Gate::new(&self.lock, &self.ns_locks, writer_of)
+    }
+
     fn guard(&self) -> Result<MutexGuard<'_, ()>> {
         self.lock
             .lock()
             .map_err(|_| err::internal("runtime lock poisoned"))
+    }
+
+    /// Namespaces whose aggregate state is not covered by startup verification because they
+    /// have no genesis (created before v0.2, not yet migrated; AEVC-REC-0006).
+    pub fn unverified_namespaces(&self) -> Result<Vec<NamespaceId>> {
+        let store = self.shared.store.as_ref();
+        let mut out = vec![];
+        for ns in store.namespaces()? {
+            if !crate::store::has_genesis(store, &ns)? {
+                out.push(ns);
+            }
+        }
+        Ok(out)
     }
 
     pub fn info(&self) -> RuntimeInfo {
@@ -227,7 +365,12 @@ impl Runtime {
         self.shared.notify.subscribe()
     }
 
-    fn check_version<T>(env: &Envelope<T>) -> Result<()> {
+    /// The envelope's version must be supported, and a request sent at an earlier version may
+    /// use only what that version defines (AEVC-VER-0006): `feature` names a later addition.
+    fn check_version<T: Serialize>(
+        env: &Envelope<T>,
+        feature: fn(&Value) -> Option<String>,
+    ) -> Result<()> {
         if !SUPPORTED_PROTOCOL.contains(env.protocol_version) {
             return Err(ProtocolError::new(
                 ErrorCode::ProtocolVersionUnsupported,
@@ -237,7 +380,33 @@ impl Runtime {
                 ),
             ));
         }
+        if env.protocol_version < crate::protocol::PROTOCOL_0_2 {
+            if let Some(f) = feature(&crate::canonical::to_value(&env.body)?) {
+                return Err(ProtocolError::new(
+                    ErrorCode::ProtocolVersionUnsupported,
+                    format!(
+                        "{f} requires protocol {}; the request was sent as {}",
+                        crate::protocol::PROTOCOL_0_2,
+                        env.protocol_version
+                    ),
+                ));
+            }
+        }
         Ok(())
+    }
+
+    /// A response to a request sent at `version` never carries an object stamped above it
+    /// (AEVC-VER-0007): such an object cannot be represented there, so the request fails.
+    fn representable(version: crate::protocol::ProtocolVersion, result: Value) -> Result<Value> {
+        match crate::protocol::compat::object_above(&result, version) {
+            None => Ok(result),
+            Some((digest, stamp)) => Err(ProtocolError::new(
+                ErrorCode::ProtocolVersionUnsupported,
+                format!(
+                    "object {digest} is a protocol {stamp} object and cannot be represented under protocol {version}"
+                ),
+            )),
+        }
     }
 
     /// Authenticates a namespaced envelope: namespace exists, caller key signature, actor link,
@@ -245,6 +414,8 @@ impl Runtime {
     fn authenticate<T: Serialize + serde::de::DeserializeOwned>(
         &self,
         req: &SignedRequest<T>,
+        gate: &locks::Gate<'_>,
+        admission: &mut Option<locks::Admission>,
     ) -> Result<(NamespaceId, Ctx)> {
         let env = &req.envelope;
         let ns = env
@@ -264,6 +435,13 @@ impl Runtime {
             .public_key
             .ok_or_else(|| err::unauthorized("caller has no key"))?;
         req.verify(&key)?;
+        // Admission: after the caller is authenticated, before any authorization outcome
+        // exists, so an overload refusal reveals none and records nothing (ADR 0026).
+        if admission.is_none() {
+            *admission = Some(self.ns_locks.admit(ns, env.caller).inspect_err(|_| {
+                self.shared.metrics.overload_rejection();
+            })?);
+        }
         let effective = match resolve_caller(&view, env.caller, env.act_as) {
             Ok(p) => p,
             Err(e) => {
@@ -275,15 +453,9 @@ impl Runtime {
                     request_id: env.request_id,
                 };
                 drop(probe);
-                return self.audited(ns, &ctx, "act_as", Err(e));
+                return self.audited(gate, ns, &ctx, "act_as", Err(e));
             }
         };
-        crate::authority::check_freshness(
-            self.shared.clock.now(),
-            env.issued_at,
-            env.expires_at,
-            self.shared.config.replay_window_ms,
-        )?;
         Ok((
             ns,
             Ctx {
@@ -295,7 +467,34 @@ impl Runtime {
         ))
     }
 
-    /// Replay protection and idempotency. Returns the original receipt for an identical retry.
+    /// Freshness of an envelope that is not a recorded retry (AEVC-AUTH-0005, AEVC-AUTH-0008):
+    /// `issued_at` within the replay window, not expired, and the request ID's UUIDv7 time
+    /// within the replay window of `issued_at`.
+    fn check_fresh<T>(&self, env: &Envelope<T>) -> Result<()> {
+        let window = self.shared.config.replay_window_ms;
+        crate::authority::check_freshness(
+            self.shared.clock.now(),
+            env.issued_at,
+            env.expires_at,
+            window,
+        )?;
+        let minted = request_id_millis(&env.request_id);
+        let issued = env.issued_at.unix_nanos() / 1_000_000;
+        if (i128::from(minted) - issued).unsigned_abs() > u128::from(window) {
+            return Err(ProtocolError::new(
+                ErrorCode::ReplayDetected,
+                "request_id time is outside the replay window of issued_at",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Replay protection and idempotency (AEVC-AUTH-0006, AEVC-AUTH-0008). Looked up before
+    /// freshness: an identical envelope recorded within the retention horizon returns its
+    /// original receipt and is never re-executed; a different envelope with a recorded request
+    /// ID is `REPLAY_DETECTED`. An unrecorded request ID older than the horizon is refused with
+    /// `outcome_unknown` (its record may have been pruned); otherwise the envelope must be fresh
+    /// and its nonce unused.
     fn check_replay(
         &self,
         env: &CommandEnvelope,
@@ -324,6 +523,16 @@ impl Runtime {
                 last_seq: r.last_seq,
             }));
         }
+        let now_ms = self.shared.clock.now().unix_nanos() / 1_000_000;
+        let horizon = now_ms - i128::from(self.shared.config.request_retention_ms);
+        if i128::from(request_id_millis(&env.request_id)) < horizon {
+            return Err(ProtocolError::new(
+                ErrorCode::ReplayDetected,
+                "request_id is older than the retention horizon; its outcome cannot be established by replay",
+            )
+            .with_outcome_unknown());
+        }
+        self.check_fresh(env)?;
         if store.nonce_used(&env.caller, &env.nonce)? {
             return Err(ProtocolError::new(
                 ErrorCode::ReplayDetected,
@@ -331,6 +540,65 @@ impl Runtime {
             ));
         }
         Ok(None)
+    }
+
+    /// Deletes request records that can no longer be replayed (AEVC-AUTH-0008, D3): a record
+    /// is dropped once `issued_at` is older than now − R − window, so its request-ID time is
+    /// older than the horizon and any retry is refused, never re-executed. Runs at most once per
+    /// replay window, from commands and maintenance ticks.
+    fn prune_requests(&self) -> Result<()> {
+        let now = self.shared.clock.now();
+        let window = self.shared.config.replay_window_ms;
+        {
+            let mut last = self
+                .last_prune
+                .lock()
+                .map_err(|_| err::internal("prune lock poisoned"))?;
+            if last.is_some_and(|t| t.millis_until(now) < i128::from(window)) {
+                return Ok(());
+            }
+            *last = Some(now);
+        }
+        let keep_ms = self.shared.config.request_retention_ms + window;
+        let before = Timestamp::from_unix_nanos(now.unix_nanos() - i128::from(keep_ms) * 1_000_000);
+        self.shared.store.prune_requests(before)?;
+        self.request_counts
+            .lock()
+            .map_err(|_| err::internal("quota lock poisoned"))?
+            .clear();
+        Ok(())
+    }
+
+    /// Per-caller request-record quota (AEVC-AUTH-0008). Checked only for requests that will
+    /// add a record (identical-envelope retries return before this).
+    fn check_quota(&self, caller: &PrincipalId) -> Result<()> {
+        let mut counts = self
+            .request_counts
+            .lock()
+            .map_err(|_| err::internal("quota lock poisoned"))?;
+        let n = match counts.get(caller) {
+            Some(n) => *n,
+            None => {
+                let n = self.shared.store.count_requests(caller)?;
+                counts.insert(*caller, n);
+                n
+            }
+        };
+        if n >= self.shared.config.max_requests_per_caller {
+            return Err(ProtocolError::new(
+                ErrorCode::ResourceLimit,
+                "the caller has reached its quota of retained request records; retry after they age out",
+            ));
+        }
+        Ok(())
+    }
+
+    fn count_request(&self, caller: &PrincipalId) {
+        if let Ok(mut counts) = self.request_counts.lock() {
+            if let Some(n) = counts.get_mut(caller) {
+                *n += 1;
+            }
+        }
     }
 
     /// Executes a signed command envelope.
@@ -369,6 +637,11 @@ impl Runtime {
         &self.shared.metrics
     }
 
+    /// Host-side artifact verification counters and current load (ADR 0037).
+    pub fn artifact_verification(&self) -> crate::extension::artifact::VerifyStats {
+        self.shared.exec_cache.stats()
+    }
+
     fn execute_inner(
         &self,
         req: SignedRequest<Command>,
@@ -387,36 +660,154 @@ impl Runtime {
         req: SignedRequest<Command>,
         payload: Option<Vec<u8>>,
     ) -> Result<CommandReceipt> {
-        let _g = self.guard()?;
-        Self::check_version(&req.envelope)?;
+        Self::check_version(&req.envelope, crate::protocol::compat::command_feature_0_2)?;
         let digest = req.digest();
         if let Command::CreateNamespace { .. } = req.envelope.body {
+            let _gate = self.gate(None)?;
             return self.execute_admin(req, digest);
         }
-        let (ns, ctx) = self.authenticate(&req)?;
+        // Authenticate before queueing for the Namespace's writer lock, so unauthenticated
+        // requests never occupy its bounded queue; then again under the lock (authoritative:
+        // the caller's principal or grants may change while it waits).
+        // The read-only replay, freshness and quota checks also run first, so stale, replayed
+        // or over-quota requests never queue either. A completed request's receipt is durable,
+        // so it is returned without queueing.
+        let mut admission = None;
+        let (ns, payloads) = {
+            let gate = self.gate(None)?;
+            let (ns, ctx) = self.authenticate(&req, &gate, &mut admission)?;
+            if let Some(r) = self.check_replay(&req.envelope, digest)? {
+                return Ok(r);
+            }
+            self.check_quota(&req.envelope.caller)?;
+            let mut probe = Tx::new(&self.shared, ns, ctx.principal)?;
+            let payloads =
+                handlers::evidence::decision_payloads(&mut probe, &ctx, &req.envelope.body);
+            (ns, payloads)
+        };
+        // DEV-09 (AEVC-REC-0007): a decision streams and re-hashes every chunk of its chunked
+        // evidence payloads with no lock held, so this Namespace's writers and every query
+        // proceed meanwhile; the decision then requires exactly this verification under the
+        // writer lock. Nothing is cached: each decision verifies again.
+        let verified = match req.envelope.body {
+            Command::RefreshQualification { .. } | Command::PromoteChangePack { .. } => {
+                let mut set = std::collections::BTreeSet::new();
+                for (d, m) in &payloads {
+                    handlers::evidence::verify_payload(self.shared.store.as_ref(), &ns, d, m)?;
+                    set.insert(*d);
+                }
+                Some(set)
+            }
+            _ => None,
+        };
+        // Lock order: the Namespace's writer lock, then the runtime lock (`locks`).
+        let _writer = self.ns_locks.lock(ns)?;
+        let gate = self.gate(Some(ns))?;
+        let (ns, ctx) = self.authenticate(&req, &gate, &mut admission)?;
         let env = &req.envelope;
         if let Some(r) = self.check_replay(env, digest)? {
             return Ok(r);
         }
-        let now = recovery::expire_leases(&self.shared, ns)?;
-        let mut tx = Tx::new(&self.shared, ns, ctx.principal)?;
-        tx.now = now;
-        tx.request_id = Some(env.request_id);
-        tx.actor = Some(ctx.principal);
+        self.prune_requests()?;
+        self.check_quota(&env.caller)?;
         let name = env.body.name();
-        let body = match (env.body.clone(), payload) {
-            (Command::PutImmutableObject { digest, .. }, Some(bytes)) => {
-                Command::PutImmutableObject { digest, bytes }
+        let had_payload = payload.is_some();
+        let mut payload = payload;
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            let now = recovery::expire_leases(&self.shared, ns)?;
+            let mut tx = Tx::new(&self.shared, ns, ctx.principal)?;
+            tx.now = now;
+            tx.request_id = Some(env.request_id);
+            tx.actor = Some(ctx.principal);
+            tx.unlock = Some(&gate);
+            tx.verified_payloads = verified.clone();
+            tx.protocol = env.protocol_version;
+            let body = match (env.body.clone(), payload.take()) {
+                (Command::PutImmutableObject { digest, .. }, Some(bytes)) => {
+                    Command::PutImmutableObject { digest, bytes }
+                }
+                (body, _) => body,
+            };
+            let mut outcome = handlers::dispatch(&mut tx, &ctx, body);
+            if tx.was_unlocked() {
+                // The runtime lock was released while an extension process ran (D7, ADR 0026).
+                // This Namespace's writer lock was held throughout, so its journal must not have
+                // moved: the head is the fence covering every Namespace-scoped input (pack
+                // generation, leases, registrations, policy). Runtime-wide request state is
+                // rechecked because other Namespaces' commands ran meanwhile.
+                if !tx.head_is_current()? {
+                    let pending = std::mem::take(&mut tx.started_invocations);
+                    let external = tx.ran_external();
+                    drop(tx);
+                    self.shared.metrics.fence_conflict();
+                    let conflict = ProtocolError::new(
+                        ErrorCode::Conflict,
+                        "the Namespace changed while an extension call ran; its result was discarded",
+                    );
+                    if !pending.is_empty() {
+                        // External-class runs are never re-run automatically (AEVC-EXT-0014).
+                        let _ =
+                            ext::mark_indeterminate(&self.shared, ns, &pending, "fencing conflict");
+                        return Err(conflict);
+                    }
+                    // Only a command whose unlocked processes were all class `none` (confined,
+                    // no external grant) is re-run; anything else may have had a side effect.
+                    if attempt < 2 && !had_payload && !external {
+                        continue;
+                    }
+                    return Err(conflict);
+                }
+                if let Err(e) = self.recheck_request(env) {
+                    outcome = Err(e);
+                }
             }
-            (body, _) => body,
-        };
-        match handlers::dispatch(&mut tx, &ctx, body) {
-            Ok(result) => self.commit(tx, env, name, digest, result),
-            Err(e) => {
-                drop(tx);
-                self.audited(ns, &ctx, name, Err(e))
-            }
+            return match outcome {
+                Ok(result) => {
+                    // Every started invocation: a staged completion is lost if this fails.
+                    let pending = tx.started_invocations.clone();
+                    let r = self.commit(tx, env, name, digest, result);
+                    if r.is_err() && !pending.is_empty() {
+                        // Best effort: if this cannot commit either, the invocation stays STARTED
+                        // and startup recovery marks it INDETERMINATE. The command's error wins.
+                        let _ = ext::mark_indeterminate(
+                            &self.shared,
+                            ns,
+                            &pending,
+                            "command did not commit",
+                        );
+                    }
+                    r
+                }
+                Err(e) => {
+                    let pending = std::mem::take(&mut tx.started_invocations);
+                    drop(tx);
+                    if !pending.is_empty() {
+                        // Best effort, as above; startup recovery covers a failure here.
+                        let _ =
+                            ext::mark_indeterminate(&self.shared, ns, &pending, e.code.as_str());
+                    }
+                    self.audited(&gate, ns, &ctx, name, Err(e))
+                }
+            };
         }
+    }
+
+    /// Runtime-wide request state that another Namespace's command may have changed while the
+    /// runtime lock was released: the request ID and nonce stay unused and the caller's quota
+    /// holds. Freshness is not re-evaluated; it is judged when the command starts.
+    fn recheck_request(&self, env: &CommandEnvelope) -> Result<()> {
+        let store = &self.shared.store;
+        if store.get_request(&env.caller, &env.request_id)?.is_some()
+            || store.nonce_used(&env.caller, &env.nonce)?
+        {
+            return Err(ProtocolError::new(
+                ErrorCode::ReplayDetected,
+                "the request ID or nonce was used by a concurrent request",
+            ));
+        }
+        self.check_quota(&env.caller)
     }
 
     fn execute_admin(&self, req: SignedRequest<Command>, digest: Digest) -> Result<CommandReceipt> {
@@ -434,15 +825,10 @@ impl Runtime {
         if env.act_as.is_some() {
             return Err(err::invalid("CreateNamespace cannot use act_as"));
         }
-        crate::authority::check_freshness(
-            self.shared.clock.now(),
-            env.issued_at,
-            env.expires_at,
-            self.shared.config.replay_window_ms,
-        )?;
         if let Some(r) = self.check_replay(env, digest)? {
             return Ok(r);
         }
+        self.check_quota(&env.caller)?;
         let ns: NamespaceId = self.shared.ids.next();
         let mut tx = Tx::new(&self.shared, ns, admin.id)?;
         tx.request_id = Some(env.request_id);
@@ -497,6 +883,7 @@ impl Runtime {
             issued_at: env.issued_at,
         });
         self.shared.store.commit(batch)?;
+        self.count_request(&env.caller);
         self.shared.notify.send_modify(|v| *v += 1);
         Ok(CommandReceipt {
             receipt: receipt_obj.digest(),
@@ -518,11 +905,20 @@ impl Runtime {
         let mut tx = Tx::new(&self.shared, ns, ctx.principal)?;
         tx.request_id = Some(ctx.request_id);
         tx.actor = Some(ctx.principal);
-        tx.emit(
-            "authorization.denied",
-            serde_json::json!({"command": command, "action": e.missing_action, "code": e.code, "caller": ctx.caller}),
-            vec![ctx.principal.to_string()],
-        );
+        if e.code == ErrorCode::SandboxUnavailable {
+            // MA-37: the runner policy refused to start an extension; nothing was spawned.
+            tx.emit(
+                "extension.runner_refused",
+                serde_json::json!({"command": command, "code": e.code, "reason": e.message, "caller": ctx.caller}),
+                vec![ctx.principal.to_string()],
+            );
+        } else {
+            tx.emit(
+                "authorization.denied",
+                serde_json::json!({"command": command, "action": e.missing_action, "code": e.code, "caller": ctx.caller}),
+                vec![ctx.principal.to_string()],
+            );
+        }
         let events = tx.finish_events()?;
         let batch = tx.into_batch(events)?;
         self.shared.store.commit(batch)?;
@@ -541,22 +937,39 @@ impl Runtime {
     }
 
     fn query_signed(&self, req: SignedRequest<Query>) -> Result<Value> {
-        let _g = self.guard()?;
+        let gate = self.gate(None)?;
         self.shared.metrics.query();
-        Self::check_version(&req.envelope)?;
-        let (ns, ctx) = self.authenticate(&req)?;
+        Self::check_version(&req.envelope, crate::protocol::compat::query_feature_0_2)?;
+        let mut admission = None;
+        let (ns, ctx) = self.authenticate(&req, &gate, &mut admission)?;
+        self.check_fresh(&req.envelope)?;
         let tx = Tx::new(&self.shared, ns, ctx.principal)?;
-        let r = queries::dispatch(&tx, &ctx, req.envelope.body);
+        let version = req.envelope.protocol_version;
+        // Results are canonical-encodable: absent fields are omitted, never null.
+        let r = queries::dispatch(&tx, &ctx, req.envelope.body)
+            .map(tx::strip)
+            .and_then(|v| Self::representable(version, v));
         drop(tx);
-        self.audited(ns, &ctx, "query", r)
+        self.audited(&gate, ns, &ctx, "query", r)
     }
 
     /// Records an authorization denial of an authenticated request (AEVC-AUTH-0007) and passes
     /// the result through.
-    fn audited<T>(&self, ns: NamespaceId, ctx: &Ctx, what: &str, r: Result<T>) -> Result<T> {
+    fn audited<T>(
+        &self,
+        gate: &locks::Gate<'_>,
+        ns: NamespaceId,
+        ctx: &Ctx,
+        what: &str,
+        r: Result<T>,
+    ) -> Result<T> {
         if let Err(e) = &r {
-            if is_authority_error(e.code) && self.shared.config.audit_denials {
-                self.record_denial(ns, ctx, what, e)?;
+            let refused = is_authority_error(e.code) || e.code == ErrorCode::SandboxUnavailable;
+            if refused && self.shared.config.audit_denials {
+                // The denial is a journal write: it needs the Namespace's writer lock. It is
+                // durable before the authority error is returned; if it cannot be written,
+                // that error is returned instead (AEVC-AUTH-0007).
+                gate.with_namespace(ns, || self.record_denial(ns, ctx, what, e))?;
             }
         }
         r
@@ -572,18 +985,20 @@ impl Runtime {
     /// [`Runtime::subscribe`] for an envelope received as a value.
     pub fn subscribe_value(&self, v: Value, subjects: Vec<String>) -> Result<Subscription> {
         let req = SignedRequest::<Query>::from_value(v)?;
-        let _g = self.guard()?;
-        Self::check_version(&req.envelope)?;
+        let gate = self.gate(None)?;
+        Self::check_version(&req.envelope, crate::protocol::compat::query_feature_0_2)?;
         let Query::ListEvents { after, kinds, .. } = req.envelope.body.clone() else {
             return Err(err::invalid(
                 "subscriptions are opened with a ListEvents query envelope",
             ));
         };
-        let (ns, ctx) = self.authenticate(&req)?;
+        let mut admission = None;
+        let (ns, ctx) = self.authenticate(&req, &gate, &mut admission)?;
+        self.check_fresh(&req.envelope)?;
         let tx = Tx::new(&self.shared, ns, ctx.principal)?;
         let r = authz(&tx, &ctx, "namespace.read", None);
         drop(tx);
-        self.audited(ns, &ctx, "subscribe", r)?;
+        self.audited(&gate, ns, &ctx, "subscribe", r)?;
         Ok(Subscription {
             filter: EventFilter {
                 namespace: ns,
@@ -597,12 +1012,12 @@ impl Runtime {
 
     /// Returns up to `limit` new matching events and advances the subscription cursor.
     pub fn poll(&self, sub: &mut Subscription, limit: usize) -> Result<Vec<Event>> {
-        let _g = self.guard()?;
+        let gate = self.gate(None)?;
         let ns = sub.filter.namespace;
         let tx = Tx::new(&self.shared, ns, sub.ctx.principal)?;
         let r = authz(&tx, &sub.ctx, "namespace.read", None);
         drop(tx);
-        self.audited(ns, &sub.ctx, "subscribe", r)?;
+        self.audited(&gate, ns, &sub.ctx, "subscribe", r)?;
         let mut out = Vec::new();
         loop {
             let page = self
@@ -632,9 +1047,19 @@ impl Runtime {
     /// Recovery/maintenance tick: expires execution leases in every Namespace. The daemon calls
     /// this periodically; commands also expire leases of their Namespace lazily.
     pub fn tick(&self) -> Result<()> {
-        let _g = self.guard()?;
+        {
+            let _g = self.guard()?;
+            self.prune_requests()?;
+        }
         for ns in self.shared.store.namespaces()? {
+            // Never wait for a writer lock: a busy Namespace's commands expire its leases
+            // themselves, and the next tick retries.
+            let Some(_writer) = self.ns_locks.try_lock(ns)? else {
+                continue;
+            };
+            let _g = self.guard()?;
             recovery::expire_leases(&self.shared, ns)?;
+            handlers::staging::sweep(&self.shared, ns)?;
         }
         self.shared.notify.send_modify(|v| *v += 1);
         Ok(())
@@ -649,21 +1074,43 @@ impl Runtime {
     /// [`Runtime::read_object`] for an envelope received as a value.
     pub fn read_object_value(&self, v: Value, digest: &Digest) -> Result<ImmutableObject> {
         let req = SignedRequest::<Query>::from_value(v)?;
-        let _g = self.guard()?;
-        Self::check_version(&req.envelope)?;
-        let (ns, ctx) = self.authenticate(&req)?;
+        let gate = self.gate(None)?;
+        Self::check_version(&req.envelope, crate::protocol::compat::query_feature_0_2)?;
+        let mut admission = None;
+        let (ns, ctx) = self.authenticate(&req, &gate, &mut admission)?;
+        self.check_fresh(&req.envelope)?;
         let tx = Tx::new(&self.shared, ns, ctx.principal)?;
-        let r = authz(&tx, &ctx, "object.read", None);
-        self.audited(ns, &ctx, "GetObject", r)?;
-        tx.load_object(digest)?
-            .ok_or_else(|| err::not_found(format!("object {digest} not found")).with_object(digest))
+        let r =
+            authz(&tx, &ctx, "object.read", None).and_then(|_| check_protected(&tx, &ctx, digest));
+        self.audited(&gate, ns, &ctx, "GetObject", r)?;
+        let o = tx.load_object(digest)?.ok_or_else(|| {
+            err::not_found(format!("object {digest} not found")).with_object(digest)
+        })?;
+        let version = req.envelope.protocol_version;
+        if o.envelope().protocol_version > version {
+            return Err(ProtocolError::new(
+                ErrorCode::ProtocolVersionUnsupported,
+                format!(
+                    "object {digest} is a protocol {} object and cannot be represented under protocol {version}",
+                    o.envelope().protocol_version
+                ),
+            ));
+        }
+        Ok(o)
     }
+}
+
+/// Unix milliseconds embedded in a UUIDv7 request ID (AEVC-ID-0002).
+fn request_id_millis(id: &RequestId) -> u64 {
+    id.as_bytes()[..6]
+        .iter()
+        .fold(0u64, |acc, b| (acc << 8) | u64::from(*b))
 }
 
 fn view_principal(view: &NsView<'_, '_>, id: PrincipalId) -> Result<Principal> {
     use crate::authority::AuthorityView;
     let p = view
-        .try_principal(&id)?
+        .principal(&id)?
         .ok_or_else(|| err::unauthorized(format!("unknown principal {id}")))?;
     if p.kind == PrincipalKind::Actor {
         return Err(err::unauthorized("actors cannot authenticate directly"));
@@ -689,6 +1136,43 @@ pub(crate) fn authz(
             principal: ctx.principal,
             action,
             resource,
+            pack: None,
+        },
+    )
+}
+
+/// Objects bound to resource content (contract-0.2 transcripts and the blobs they reference) are
+/// readable only with `resource.read` authority over every bound resource (AEVC-EXT-0013).
+/// Possession of a digest is never permission to read the bytes.
+pub(crate) fn check_protected(tx: &Tx<'_>, ctx: &Ctx, digest: &Digest) -> Result<()> {
+    let bound: Option<Vec<ResourceRef>> =
+        tx.peek(records::PROTECTED_OBJECT, &records::key(&tx.ns, digest))?;
+    for r in bound.unwrap_or_default() {
+        authz(tx, ctx, "resource.read", Some(&r))?;
+    }
+    Ok(())
+}
+
+/// Authorizes a pack-addressed action: grants constrained by `aevc.packs` must name `pack`
+/// (AEVC-CAP-0009).
+pub(crate) fn authz_pack(
+    tx: &Tx<'_>,
+    ctx: &Ctx,
+    action: &str,
+    pack: crate::protocol::PackId,
+) -> Result<Authorization> {
+    let view = NsView {
+        tx,
+        roots: ctx.roots.clone(),
+    };
+    authorize(
+        &view,
+        tx.now,
+        &Request {
+            principal: ctx.principal,
+            action,
+            resource: None,
+            pack: Some(pack),
         },
     )
 }

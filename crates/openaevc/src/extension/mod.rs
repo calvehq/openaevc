@@ -2,6 +2,10 @@
 //! process host used by the runtime, and a helper for writing extensions in Rust.
 #![forbid(unsafe_code)]
 
+pub mod artifact;
 pub mod host;
+pub mod replay;
 pub mod server;
+#[cfg(feature = "wasm")]
+mod wasm;
 pub mod wire;

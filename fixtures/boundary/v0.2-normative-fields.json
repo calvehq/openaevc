@@ -1,0 +1,927 @@
+{
+  "ActiveEdge": [
+    "annotations",
+    "from",
+    "kind",
+    "to"
+  ],
+  "ActiveEdgeKind": [
+    "=BLOCKS",
+    "=CONSUMES",
+    "=DEPENDS_ON",
+    "=DERIVED_FROM",
+    "=EVALUATES",
+    "=PRODUCES",
+    "=REVISION_OF",
+    "=VERIFIES"
+  ],
+  "AppliedEffect": [
+    "id",
+    "kind",
+    "outcome",
+    "outputs",
+    "payload",
+    "preconditions",
+    "provenance",
+    "target",
+    "work_unit"
+  ],
+  "Baseline": [
+    "edges",
+    "facts",
+    "graph_digest",
+    "heads",
+    "id",
+    "members",
+    "metadata",
+    "policies"
+  ],
+  "BaselineContext": [
+    "=none",
+    "baseline"
+  ],
+  "BaselineId": [],
+  "Blob": [
+    "data",
+    "media_type"
+  ],
+  "Candidate": [
+    "effects",
+    "generation",
+    "pack"
+  ],
+  "ChangePack": [
+    "baseline_context",
+    "candidate_effects",
+    "conflicts_with",
+    "created_at",
+    "created_by",
+    "extension_bindings",
+    "generation",
+    "id",
+    "intent",
+    "metadata",
+    "namespace",
+    "promotion",
+    "qualification",
+    "quarantine",
+    "required_policies",
+    "resource_refs",
+    "revision",
+    "sealed",
+    "state",
+    "updated_at",
+    "work_units"
+  ],
+  "Command": [
+    "AbandonChangePack: expected_generation,pack,type",
+    "AbortUpload: manifest,type",
+    "AddActiveDependency: annotations,expected_generation,from,kind,pack,to,type",
+    "AddWorkUnit: depends_on,expected_generation,kind,pack,spec,type",
+    "AppendObservation: blob,blob_ref,execution,kind,lease,payload,related_effects,related_resources,type",
+    "BeginUpload: manifest,type",
+    "CancelExecution: execution,reason,type",
+    "CompleteExecution: execution,lease,type",
+    "CreateBaseline: edges,members,metadata,policies,type",
+    "CreateChangePack: spec,type",
+    "CreateNamespace: metadata,root_principals,type",
+    "CreateRevisionPack: relation,spec,targets,type",
+    "FailExecution: execution,lease,reason,type",
+    "FinalizeUpload: manifest,type",
+    "HeartbeatExecution: execution,generation,lease,type",
+    "IssueCapabilityGrant: grant,type",
+    "PromoteChangePack: generation,pack,type",
+    "PutImmutableObject: bytes,digest,type",
+    "PutImmutableObjects: objects,type",
+    "PutStagedChunk: bytes,index,manifest,type",
+    "QuarantineChangePack: pack,reason,type",
+    "RefreshQualification: generation,pack,type",
+    "RegisterEvidence: candidate,extension,generation,kind,pack,payload,payload_ref,schema,sources,type",
+    "RegisterExtension: approve_unconfined,approved_host_capabilities,artifact_digest,entrypoint,legacy_external_apply,type",
+    "RegisterPolicy: document,mandatory,type",
+    "RegisterPrincipal: principal,type",
+    "RegisterProvider: provider,type",
+    "ReleaseQuarantine: pack,type",
+    "RemoveActiveDependency: expected_generation,from,kind,pack,to,type",
+    "ReopenChangePack: baseline_context,expected_generation,pack,type",
+    "RevokeCapabilityGrant: grant,reason,type",
+    "RunEvaluation: config,evaluator,generation,inputs,pack,type",
+    "RunVerification: config,evidence,generation,pack,rerun_of,type,verifier",
+    "SealChangePack: expected_generation,pack,type",
+    "StartExecution: request,type",
+    "SubmitEffectProposal: effect,execution,idempotency_key,lease,type",
+    "UnregisterExtension: extension,type",
+    "UpdateChangePack: conflicts_with,expected_generation,extension_bindings,intent,metadata,pack,required_policies,resource_refs,type",
+    "UpdateWorkUnit: expected_generation,pack,spec,state,type,work_unit"
+  ],
+  "CommandEnvelope": [
+    "act_as",
+    "body",
+    "caller",
+    "expires_at",
+    "issued_at",
+    "namespace",
+    "nonce",
+    "protocol_version",
+    "request_id",
+    "signature"
+  ],
+  "CommandReceipt": [
+    "first_seq",
+    "last_seq",
+    "receipt",
+    "request_id",
+    "result"
+  ],
+  "CommandResult": [
+    "digest",
+    "digests",
+    "generation",
+    "id",
+    "ids",
+    "lease",
+    "state"
+  ],
+  "CompositionEdge": [
+    "from",
+    "kind",
+    "relation",
+    "to"
+  ],
+  "CompositionEdgeKind": [
+    "=CONFLICTS_WITH",
+    "=ORDERS_AFTER",
+    "=REQUIRES",
+    "=REVISION_RELATION"
+  ],
+  "DecisionOutcome": [
+    "=ALLOW",
+    "=DENY"
+  ],
+  "Digest": [],
+  "EffectId": [],
+  "EffectKindDecl": [
+    "kind",
+    "required_actions",
+    "resource_kind"
+  ],
+  "EffectProposal": [
+    "kind",
+    "outputs",
+    "payload",
+    "preconditions",
+    "target"
+  ],
+  "EffectSummary": [
+    "kind",
+    "target"
+  ],
+  "Entrypoint": [
+    "args",
+    "command"
+  ],
+  "ErrorCategory": [
+    "=AUTHORITY",
+    "=CONFLICT",
+    "=EXECUTION",
+    "=EXTENSION",
+    "=GRAPH",
+    "=INTEGRITY",
+    "=INTERNAL",
+    "=LIFECYCLE",
+    "=QUALIFICATION",
+    "=REQUEST"
+  ],
+  "ErrorCode": [
+    "=ALREADY_EXISTS",
+    "=CANONICAL_ENCODING_ERROR",
+    "=CAPABILITY_EXPIRED",
+    "=CAPABILITY_REVOKED",
+    "=COMPOSITION_INVALID",
+    "=CONFLICT",
+    "=CONTENT_MISSING",
+    "=DEPENDENCY_CYCLE",
+    "=DEPENDENCY_MISSING",
+    "=DIGEST_MISMATCH",
+    "=EVIDENCE_INVALID",
+    "=EXECUTION_LOST",
+    "=EXECUTION_NOT_READY",
+    "=EXTENSION_FAILED",
+    "=EXTENSION_INCOMPATIBLE",
+    "=FORBIDDEN",
+    "=IMMUTABLE_OBJECT",
+    "=INTERNAL",
+    "=INVALID_ARGUMENT",
+    "=INVALID_TRANSITION",
+    "=NOT_FOUND",
+    "=NOT_QUALIFIED",
+    "=POLICY_DENIED",
+    "=PROTOCOL_VERSION_UNSUPPORTED",
+    "=QUARANTINED",
+    "=RECOVERY_REQUIRED",
+    "=REPLAY_DETECTED",
+    "=RESOURCE_LIMIT",
+    "=SANDBOX_UNAVAILABLE",
+    "=STALE_GENERATION",
+    "=STORAGE_INTEGRITY_ERROR",
+    "=UNAUTHORIZED",
+    "=VERIFICATION_FAILED"
+  ],
+  "EvaluationId": [],
+  "EvaluationResult": [
+    "baseline_context",
+    "candidate",
+    "config",
+    "evaluator",
+    "extension",
+    "facts",
+    "finished_at",
+    "generation",
+    "id",
+    "inputs",
+    "metrics",
+    "pack",
+    "provenance",
+    "started_at",
+    "verdict"
+  ],
+  "EvaluationVerdict": [
+    "=ALLOW",
+    "=DENY",
+    "=UNKNOWN",
+    "=WARN"
+  ],
+  "EvaluatorCondition": [
+    "kind",
+    "verdict"
+  ],
+  "Event": [
+    "actor",
+    "body",
+    "hash",
+    "id",
+    "kind",
+    "namespace",
+    "previous_hash",
+    "request_id",
+    "runtime_instance",
+    "sequence",
+    "subjects",
+    "timestamp"
+  ],
+  "EventFilter": [
+    "after",
+    "kinds",
+    "namespace",
+    "subjects"
+  ],
+  "EventId": [],
+  "Evidence": [
+    "candidate",
+    "created_at",
+    "extension",
+    "generation",
+    "id",
+    "kind",
+    "media_type",
+    "origin",
+    "pack",
+    "payload",
+    "producer",
+    "schema",
+    "sources"
+  ],
+  "EvidenceCondition": [
+    "kind"
+  ],
+  "EvidenceId": [],
+  "EvidenceOrigin": [
+    "=HOST_INVOCATION",
+    "=REGISTERED"
+  ],
+  "Execution": [
+    "actor",
+    "allowed_effects",
+    "allowed_resources",
+    "attempt",
+    "budget",
+    "context",
+    "created_at",
+    "effects",
+    "extensions",
+    "failure",
+    "finished_at",
+    "generation",
+    "grants",
+    "harness",
+    "id",
+    "idempotency_key",
+    "lease",
+    "max_attempts",
+    "namespace",
+    "observations",
+    "pack",
+    "provider",
+    "request_id",
+    "retry_of",
+    "state",
+    "timeout_ms",
+    "updated_at",
+    "work_unit",
+    "worker"
+  ],
+  "ExecutionId": [],
+  "ExecutionRequest": [
+    "allowed_effects",
+    "allowed_resources",
+    "budget",
+    "context",
+    "expected_generation",
+    "harness",
+    "idempotency_key",
+    "max_attempts",
+    "pack",
+    "provider",
+    "retry_of",
+    "timeout_ms",
+    "work_unit",
+    "worker"
+  ],
+  "ExecutionState": [
+    "=ADMITTED",
+    "=CANCELLED",
+    "=FAILED",
+    "=LOST",
+    "=PENDING",
+    "=RUNNING",
+    "=STARTING",
+    "=SUCCEEDED"
+  ],
+  "Expr": [
+    "all",
+    "any",
+    "contains",
+    "eq",
+    "evaluator",
+    "evidence",
+    "exists",
+    "ge",
+    "gt",
+    "in",
+    "le",
+    "lt",
+    "ne",
+    "not",
+    "verifier"
+  ],
+  "ExtensionErrorInfo": [
+    "code",
+    "extension_id",
+    "message"
+  ],
+  "ExtensionManifest": [
+    "artifact_digest",
+    "composition_validators",
+    "contract",
+    "effect_kinds",
+    "entrypoint",
+    "evaluator_kinds",
+    "execution_modes",
+    "fact_namespace",
+    "host_capabilities",
+    "id",
+    "operations",
+    "protocol",
+    "publisher",
+    "resource_kinds",
+    "schemas",
+    "verifier_kinds",
+    "verifier_traits",
+    "version"
+  ],
+  "ExtensionRef": [
+    "id",
+    "manifest_digest",
+    "version"
+  ],
+  "FactCompare": [
+    "fact",
+    "value"
+  ],
+  "FactContains": [
+    "fact",
+    "value"
+  ],
+  "FactIn": [
+    "fact",
+    "values"
+  ],
+  "FactName": [
+    "fact"
+  ],
+  "FactValue": [],
+  "Finding": [
+    "code",
+    "message",
+    "resource"
+  ],
+  "GrantBody": [
+    "actions",
+    "constraints",
+    "delegation_depth",
+    "expires_at",
+    "id",
+    "issuer",
+    "namespace",
+    "nonce",
+    "not_before",
+    "parent",
+    "resources",
+    "subject"
+  ],
+  "GrantId": [],
+  "HostCapability": [
+    "=clock.read",
+    "=entropy.read",
+    "=network.connect",
+    "=process.execute",
+    "=resource.read",
+    "=resource.write",
+    "=secret.read"
+  ],
+  "ImplementationInfo": [
+    "name",
+    "version"
+  ],
+  "IntCompare": [
+    "fact",
+    "value"
+  ],
+  "InvocationProvenance": [
+    "artifact_digest",
+    "attempt",
+    "contract",
+    "granted_capabilities",
+    "invocation_id",
+    "legacy_contract_0_1",
+    "manifest_digest",
+    "rerun_of",
+    "runner",
+    "side_effect_class"
+  ],
+  "JournalCheckpoint": [
+    "created_at",
+    "event_hash",
+    "runtime_instance",
+    "runtime_key",
+    "sequence"
+  ],
+  "Lease": [
+    "execution",
+    "expires_at",
+    "generation",
+    "heartbeat_interval_ms",
+    "id",
+    "provider"
+  ],
+  "LeaseId": [],
+  "Namespace": [
+    "created_at",
+    "created_by",
+    "id",
+    "mandatory_policies",
+    "metadata",
+    "root_principals"
+  ],
+  "NamespaceId": [],
+  "NewPrincipal": [
+    "attributes",
+    "kind",
+    "linked_to",
+    "public_key"
+  ],
+  "NodeRef": [],
+  "ObjectEnvelope": [
+    "body",
+    "created_seq",
+    "creator",
+    "id",
+    "kind",
+    "namespace",
+    "protocol_version",
+    "signatures"
+  ],
+  "ObjectKind": [
+    "=baseline",
+    "=blob",
+    "=blob_manifest",
+    "=candidate",
+    "=capability_grant",
+    "=evaluation_result",
+    "=evidence",
+    "=extension_manifest",
+    "=host_call_transcript",
+    "=journal_checkpoint",
+    "=observation",
+    "=policy_decision",
+    "=policy_document",
+    "=promoted_pack",
+    "=promotion_record",
+    "=receipt",
+    "=revocation",
+    "=verification_result"
+  ],
+  "ObjectUpload": [
+    "bytes",
+    "digest"
+  ],
+  "Observation": [
+    "blob",
+    "execution",
+    "generation",
+    "id",
+    "kind",
+    "observed_at",
+    "pack",
+    "payload",
+    "producer",
+    "provenance",
+    "related_effects",
+    "related_resources",
+    "work_unit"
+  ],
+  "ObservationId": [],
+  "OperationDescriptor": [
+    "contract_version",
+    "input_schema_digest",
+    "mandatory",
+    "name",
+    "namespace",
+    "output_schema_digest",
+    "required_host_capabilities",
+    "side_effect_class",
+    "streaming"
+  ],
+  "OperationSideEffect": [
+    "=authoritative_internal",
+    "=external",
+    "=pure"
+  ],
+  "PackId": [],
+  "PackSpec": [
+    "baseline_context",
+    "conflicts_with",
+    "extension_bindings",
+    "intent",
+    "metadata",
+    "required_policies",
+    "resource_refs"
+  ],
+  "PackState": [
+    "=ABANDONED",
+    "=OPEN",
+    "=PROMOTED",
+    "=QUALIFIED",
+    "=QUARANTINED",
+    "=SEALED"
+  ],
+  "PolicyDecision": [
+    "baseline_context",
+    "candidate",
+    "evaluated_at",
+    "facts",
+    "generation",
+    "outcome",
+    "pack",
+    "policies",
+    "rules"
+  ],
+  "PolicyDocument": [
+    "description",
+    "name",
+    "rules"
+  ],
+  "PolicyRule": [
+    "expr",
+    "id"
+  ],
+  "Principal": [
+    "attributes",
+    "id",
+    "kind",
+    "linked_to",
+    "namespace",
+    "public_key",
+    "registered_at"
+  ],
+  "PrincipalId": [],
+  "PrincipalKind": [
+    "=ACTOR",
+    "=KEY",
+    "=RUNTIME",
+    "=SERVICE"
+  ],
+  "PromotedPack": [
+    "baseline_context",
+    "candidate",
+    "conflicts_with",
+    "dependencies",
+    "effects",
+    "evaluations",
+    "evidence",
+    "extensions",
+    "generation",
+    "intent",
+    "metadata",
+    "pack",
+    "policy_decisions",
+    "promotion_record",
+    "provenance_root",
+    "resources",
+    "revision",
+    "verifications"
+  ],
+  "PromotionId": [],
+  "PromotionInfo": [
+    "promoted_pack",
+    "promotion_record"
+  ],
+  "PromotionRecord": [
+    "candidate",
+    "generation",
+    "id",
+    "pack",
+    "policy_decision",
+    "promoted_at",
+    "promoted_by",
+    "request_id"
+  ],
+  "ProtocolError": [
+    "actual_generation",
+    "category",
+    "code",
+    "cycle",
+    "expected_generation",
+    "extension_error",
+    "message",
+    "missing_action",
+    "object_ids",
+    "outcome_unknown",
+    "retryable",
+    "transition"
+  ],
+  "ProtocolVersion": [],
+  "Provenance": [
+    "actor",
+    "caller",
+    "execution",
+    "extension",
+    "generation",
+    "grants",
+    "harness",
+    "host_call_transcript",
+    "inputs",
+    "legacy_external_apply",
+    "pack",
+    "provider",
+    "request_id",
+    "runtime_instance",
+    "worker"
+  ],
+  "ProviderDescriptor": [
+    "cancellation",
+    "harnesses",
+    "heartbeat",
+    "id",
+    "limits",
+    "principal",
+    "provenance_fields",
+    "required_actions",
+    "resumable",
+    "version",
+    "worker_kinds"
+  ],
+  "PublicKey": [],
+  "QualificationInfo": [
+    "candidate",
+    "decision",
+    "generation"
+  ],
+  "QuarantineInfo": [
+    "at",
+    "by",
+    "previous_state",
+    "reason"
+  ],
+  "Query": [
+    "Authorize: action,principal,resource,type",
+    "CompareBaselines: a,b,type",
+    "ComputeMissingObjects: digests,type",
+    "GetActiveChangeGraph: pack,type",
+    "GetAffectedNodes: limit,max_depth,node,type",
+    "GetBaseline: baseline,type",
+    "GetBaselineClosure: after,baseline,limit,type",
+    "GetBlockedWork: pack,type",
+    "GetChangePack: generation,pack,type",
+    "GetDependencyClosure: limit,max_depth,node,reverse,type",
+    "GetEvaluation: digest,type",
+    "GetEvidence: digest,type",
+    "GetExecution: execution,type",
+    "GetGrant: grant,type",
+    "GetJournalCheckpoint: type",
+    "GetNamespace: type",
+    "GetNode: node,type",
+    "GetObject: digest,type",
+    "GetObjectClosure: after,digest,limit,type",
+    "GetPackClosure: after,digest,limit,type",
+    "GetPackStatus: pack,type",
+    "GetPolicyDecision: digest,type",
+    "GetPrincipal: principal,type",
+    "GetProjectionHealth: type",
+    "GetPromotedPack: digest,pack,type",
+    "GetReadyWork: pack,type",
+    "GetReceipt: digest,type",
+    "GetRevisionPack: generation,pack,type",
+    "GetRuntimeInfo: type",
+    "GetTranscript: digest,type",
+    "GetUpload: after,limit,manifest,type",
+    "GetVerification: digest,type",
+    "HasObject: digests,type",
+    "ListBaselines: after,limit,type",
+    "ListChangePacks: after,authoritative,limit,state,type",
+    "ListEvents: after,kinds,limit,type",
+    "ListExecutions: after,limit,pack,state,type,work_unit",
+    "ListExtensions: type",
+    "ListGenerations: after,limit,pack,type",
+    "ListManifestChunks: after,limit,manifest,type",
+    "ListObjectDigests: after,kind,limit,type",
+    "ListPackResults: after,generation,limit,pack,result,type",
+    "ListReceipts: after,caller,limit,type",
+    "ValidateBaseline: digest,type"
+  ],
+  "QueryEnvelope": [
+    "act_as",
+    "body",
+    "caller",
+    "expires_at",
+    "issued_at",
+    "namespace",
+    "nonce",
+    "protocol_version",
+    "request_id",
+    "signature"
+  ],
+  "Receipt": [
+    "caller",
+    "command",
+    "completed_at",
+    "envelope_digest",
+    "first_seq",
+    "last_seq",
+    "request_id",
+    "result",
+    "runtime_instance"
+  ],
+  "RequestId": [],
+  "ResourceKindDecl": [
+    "description",
+    "kind"
+  ],
+  "ResourceRef": [
+    "extension",
+    "kind",
+    "locator",
+    "version"
+  ],
+  "ResourceSelector": [
+    "kind",
+    "locator_prefix"
+  ],
+  "ResultType": [
+    "=decision",
+    "=evaluation",
+    "=evidence",
+    "=verification"
+  ],
+  "RevisionInfo": [
+    "relation",
+    "targets"
+  ],
+  "RevisionRelation": [
+    "=AMENDS",
+    "=REVERTS",
+    "=SUPERSEDES"
+  ],
+  "Revocation": [
+    "grant",
+    "grant_digest",
+    "reason",
+    "revoked_at",
+    "revoked_by"
+  ],
+  "RuleResult": [
+    "passed",
+    "policy",
+    "rule"
+  ],
+  "RunProvenance": [
+    "caller",
+    "invocation",
+    "request_id",
+    "runtime_instance"
+  ],
+  "RuntimeInfo": [
+    "contract",
+    "implementation",
+    "protocol",
+    "replay_window_ms",
+    "runtime_instance",
+    "runtime_key"
+  ],
+  "RuntimeInstanceId": [],
+  "SchemaRef": [
+    "id",
+    "version"
+  ],
+  "SealInfo": [
+    "candidate",
+    "generation",
+    "sealed_at"
+  ],
+  "SideEffectClass": [
+    "=external",
+    "=none"
+  ],
+  "Signature": [],
+  "SignatureEntry": [
+    "public_key",
+    "signature"
+  ],
+  "SignedGrant": [
+    "body",
+    "signature"
+  ],
+  "StreamingProfile": [
+    "=bounded_stream",
+    "=none"
+  ],
+  "Timestamp": [],
+  "TransitionInfo": [
+    "from",
+    "to"
+  ],
+  "VerificationId": [],
+  "VerificationResult": [
+    "baseline_context",
+    "candidate",
+    "config",
+    "evidence",
+    "extension",
+    "facts",
+    "findings",
+    "finished_at",
+    "generation",
+    "id",
+    "pack",
+    "provenance",
+    "remediation_subject",
+    "started_at",
+    "status",
+    "verifier"
+  ],
+  "VerificationStatus": [
+    "=ERROR",
+    "=FAIL",
+    "=INCONCLUSIVE",
+    "=PASS"
+  ],
+  "VerifierCondition": [
+    "kind",
+    "status"
+  ],
+  "VerifierTraits": [
+    "remediation_capable",
+    "side_effect_class"
+  ],
+  "VersionRange": [
+    "max",
+    "min"
+  ],
+  "WorkUnit": [
+    "id",
+    "kind",
+    "spec",
+    "state"
+  ],
+  "WorkUnitId": [],
+  "WorkUnitState": [
+    "=CANCELLED",
+    "=COMPLETED",
+    "=OPEN"
+  ],
+  "WorkerInfo": [
+    "attributes",
+    "id",
+    "kind"
+  ]
+}

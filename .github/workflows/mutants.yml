@@ -1,0 +1,63 @@
+name: mutants
+# The complete §16.4 mutation run (tooling/mutants/catalog.toml). A hosted job is capped at 6 h
+# and the whole catalog takes longer, so it runs in shards of one workflow run at one commit;
+# the verdict job requires every mutant classified exactly once from the same head and tree.
+on:
+  pull_request:
+    types: [opened]
+  push:
+    branches: [master]
+permissions:
+  contents: read
+concurrency:
+  group: mutants-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  # No RUSTFLAGS=-D warnings here: a mutant that only adds a warning would fail to build and
+  # be classified INVALID instead of being run.
+  SHARDS: 8
+
+jobs:
+  shard:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    steps:
+      - uses: actions/checkout@v7
+      # The sandbox's target directory reaches about 10 GiB.
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - run: rustup show            # installs the toolchain pinned in rust-toolchain.toml
+      - name: Mutation shard ${{ matrix.shard }}
+        run: |
+          ids=$(python3 -c 'import sys, tomllib
+          ms = tomllib.load(open("tooling/mutants/catalog.toml", "rb"))["mutant"]
+          print(",".join(m["id"] for m in ms[int(sys.argv[1])::int(sys.argv[2])]))' "${{ matrix.shard }}" "$SHARDS")
+          # run.py exits 1 for any non-KILLED mutant, including documented equivalents; the
+          # verdict job judges the combined reports.
+          python3 tooling/mutants/run.py --only "$ids" \
+            --sandbox "$RUNNER_TEMP/sandbox" --out "$RUNNER_TEMP/out" || echo "run.py exit $?"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: mutants-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/out
+          if-no-files-found: warn
+
+  verdict:
+    needs: shard
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: mutants-shard-*
+          path: shards
+      - run: |
+          shopt -s nullglob
+          python3 tooling/mutants/ci_verdict.py "$GITHUB_SHA" shards/*/report.json

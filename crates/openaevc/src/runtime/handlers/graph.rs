@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use super::packs;
 use crate::runtime::records;
 use crate::runtime::tx::Tx;
-use crate::runtime::{authz, Ctx, Result};
+use crate::runtime::{authz_pack, Ctx, Result};
 
 pub(crate) fn edges(tx: &Tx<'_>) -> Result<Vec<ActiveEdge>> {
     Ok(tx
@@ -99,7 +99,7 @@ pub(crate) fn add_work_unit(
     spec: Option<Value>,
     depends_on: Vec<NodeRef>,
 ) -> Result<CommandResult> {
-    authz(tx, ctx, "changepack.mutate", None)?;
+    authz_pack(tx, ctx, "changepack.mutate", pack)?;
     names::validate_namespaced(&kind)?;
     let mut p = packs::load_mutable(tx, pack, expected)?;
     let id: WorkUnitId = tx.rt.ids.next();
@@ -143,7 +143,7 @@ pub(crate) fn update_work_unit(
     spec: Option<Value>,
     state: Option<WorkUnitState>,
 ) -> Result<CommandResult> {
-    authz(tx, ctx, "changepack.mutate", None)?;
+    authz_pack(tx, ctx, "changepack.mutate", pack)?;
     let mut p = packs::load_mutable(tx, pack, expected)?;
     let active = tx
         .peek::<Option<ExecutionId>>(records::WU_EXECUTION, &records::key(&tx.ns, wu))?
@@ -212,7 +212,7 @@ pub(crate) fn add_dependency(
     kind: ActiveEdgeKind,
     annotations: Metadata,
 ) -> Result<CommandResult> {
-    authz(tx, ctx, "changepack.mutate", None)?;
+    authz_pack(tx, ctx, "changepack.mutate", pack)?;
     names::validate_keys(&annotations)?;
     let mut p = packs::load_mutable(tx, pack, expected)?;
     if !kind.is_dependency() {
@@ -249,7 +249,7 @@ pub(crate) fn remove_dependency(
     to: NodeRef,
     kind: ActiveEdgeKind,
 ) -> Result<CommandResult> {
-    authz(tx, ctx, "changepack.mutate", None)?;
+    authz_pack(tx, ctx, "changepack.mutate", pack)?;
     let mut p = packs::load_mutable(tx, pack, expected)?;
     owning_node_check(tx, pack, kind, &from, &to)?;
     let mut all = edges(tx)?;

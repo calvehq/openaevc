@@ -170,3 +170,42 @@ func TestIdentifiers(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// TestDifferentialCorpus: plan §16.3 / T-02. The seeded cross-SDK corpus generated from the Rust
+// codec (fixtures/canonical/differential.json): same bytes, same accept/reject, same values.
+func TestDifferentialCorpus(t *testing.T) {
+	f := load(t, "canonical/differential.json")
+	values, cases := f["values"].([]any), f["decode"].([]any)
+	if len(values) < 300 || len(cases) < 1200 {
+		t.Fatalf("corpus too small: %d values, %d decode cases", len(values), len(cases))
+	}
+	for i, c := range values {
+		c := c.(map[string]any)
+		b, err := Encode(c["json"])
+		if err != nil || hex.EncodeToString(b) != c["cbor_hex"] {
+			t.Errorf("values[%d]: encode %v", i, err)
+			continue
+		}
+		d, err := Decode(b)
+		if err != nil || !reflect.DeepEqual(d, normalize(c["json"])) {
+			t.Errorf("values[%d]: decode %v", i, err)
+		}
+	}
+	for i, c := range cases {
+		c := c.(map[string]any)
+		b := unhex(t, c["cbor_hex"])
+		d, err := Decode(b)
+		if c["valid"] == true {
+			if err != nil || !reflect.DeepEqual(d, normalize(c["json"])) {
+				t.Errorf("decode[%d] %v: %v", i, c["op"], err)
+				continue
+			}
+			re, err := Encode(c["json"])
+			if err != nil || hex.EncodeToString(re) != c["cbor_hex"] {
+				t.Errorf("decode[%d] %v: re-encode %v", i, c["op"], err)
+			}
+		} else if err == nil {
+			t.Errorf("decode[%d] %v accepted, the Rust codec rejects it", i, c["op"])
+		}
+	}
+}

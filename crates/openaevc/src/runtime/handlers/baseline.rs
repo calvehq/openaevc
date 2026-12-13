@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::composition::{compose, Composition, MemberInfo};
 use crate::core::{names, IdGeneratorExt};
-use crate::extension::wire::{ComposeMember, ComposeOutput, Operation};
+use crate::extension::wire::{ComposeMember, ComposeOutput, ConflictVerdict, Operation};
 use crate::protocol::{
     err, Baseline, BaselineId, Candidate, CommandResult, CompositionEdge, DecisionOutcome, Digest,
     ErrorCode, FactValue, Facts, Metadata, ObjectKind, PolicyDocument, PromotedPack, ProtocolError,
@@ -100,7 +100,7 @@ pub(crate) fn run_validators(
         }
     }
     let active = ext::active_extensions(tx)?;
-    let registry = ext::registered_ids(tx)?;
+    let registry = ext::fact_registry(tx)?;
     let mut compose_members: Option<Vec<ComposeMember>> = None;
     for id in used.keys() {
         let Some(rec) = active.iter().find(|r| &r.manifest.id == id) else {
@@ -127,7 +127,8 @@ pub(crate) fn run_validators(
                 members: compose_members.clone().unwrap_or_default(),
                 edges: edges.to_vec(),
             };
-            let (out, collected, _) = ext::invoke(tx, rec, op, None, &[], &[])?;
+            let inv = ext::invoke(tx, rec, op, None, &[], &[])?;
+            let (out, collected) = (inv.output, inv.collected);
             let out: ComposeOutput = ext::decode(rec, out)?;
             let facts = ext::admit_facts(&rec.manifest.id, &registry, out.facts, collected.facts)?;
             for (k, val) in facts {
@@ -138,14 +139,52 @@ pub(crate) fn run_validators(
                     ));
                 }
             }
-            v.validators.insert(
-                validator.clone(),
-                if out.valid { "passed" } else { "failed" }.into(),
-            );
+            let before = v.conflicts.len();
             v.conflicts.extend(
                 out.conflicts
                     .into_iter()
                     .map(|c| format!("{validator}: {} vs {}: {}", c.a, c.b, c.reason)),
+            );
+            // AEVC-CMP-0006: verdicts bind to members; CONFLICT and UNKNOWN fail closed.
+            for pv in &out.pairs {
+                if !members.iter().any(|(m, _)| m.digest == pv.a)
+                    || !members.iter().any(|(m, _)| m.digest == pv.b)
+                {
+                    return Err(ext::output_invalid(
+                        &rec.manifest.id,
+                        format!("verdict names a non-member: {} vs {}", pv.a, pv.b),
+                    ));
+                }
+                if matches!(
+                    pv.verdict,
+                    ConflictVerdict::Conflict | ConflictVerdict::Unknown
+                ) {
+                    v.conflicts.push(format!(
+                        "{validator}: {} vs {}: {} ({})",
+                        pv.a,
+                        pv.b,
+                        if pv.verdict == ConflictVerdict::Unknown {
+                            "UNKNOWN: exclusive composition needs a known compatible result"
+                        } else {
+                            "CONFLICT"
+                        },
+                        pv.reason.as_deref().unwrap_or("no reason given")
+                    ));
+                }
+            }
+            // An invalid answer blocks even when it lists nothing.
+            if !out.valid && v.conflicts.len() == before {
+                v.conflicts
+                    .push(format!("{validator}: reported the composition invalid"));
+            }
+            v.validators.insert(
+                validator.clone(),
+                if out.valid && v.conflicts.len() == before {
+                    "passed"
+                } else {
+                    "failed"
+                }
+                .into(),
             );
         }
     }

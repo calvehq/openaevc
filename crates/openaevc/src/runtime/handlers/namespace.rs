@@ -93,6 +93,12 @@ pub(crate) fn create(
         metadata,
     };
     tx.put(records::NAMESPACE, &ns.to_string(), &namespace)?;
+    // A new Namespace's derived pack index starts complete (empty) and current (ADR 0030).
+    tx.put(
+        crate::runtime::derived::META,
+        &crate::runtime::derived::meta_key(&ns),
+        &crate::runtime::derived::Descriptor::current(0),
+    )?;
     Ok(CommandResult {
         id: Some(ns.to_string()),
         ids: ids.iter().map(ToString::to_string).collect(),

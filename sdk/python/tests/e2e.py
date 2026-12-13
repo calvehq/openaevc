@@ -17,7 +17,7 @@ admin_client.negotiate()
 root_key = SigningKey.generate()
 ns, roots = admin_client.create_namespace([{"kind": "KEY", "public_key": root_key.public_key}])
 c = Client(endpoint, Session(root_key, roots[0], ns))
-c.register_extension(os.environ["OPENAEVC_KV_ENTRYPOINT"], os.environ["OPENAEVC_KV_DIGEST"])
+c.register_extension(os.environ["OPENAEVC_KV_ENTRYPOINT"], os.environ["OPENAEVC_KV_DIGEST"], approve_unconfined=True)
 c.register_provider({
     "id": "org.example.py-provider", "version": "1.0.0", "worker_kinds": ["org.example.worker"],
     "harnesses": ["org.example.harness"], "cancellation": True, "resumable": False, "heartbeat": True, "principal": roots[0],
@@ -39,6 +39,24 @@ assert c.refresh_qualification(pack, 2)["result"]["state"] == "QUALIFIED"
 promoted = c.promote(pack, 2)
 _, digest = c.create_baseline([promoted])
 assert c.query({"type": "ValidateBaseline", "digest": digest})["valid"]
+# v0.2 checkout-free inspection.
+st = c.get_pack_status(pack)
+assert st["state"] == "PROMOTED" and not st["blocked"], st
+assert any(r["type"] == "verification" for r in c.list_pack_results(pack)["results"])
+assert pack in [p["pack"] for p in c.list_change_packs(state="PROMOTED")["packs"]]
+assert c.list_baselines()["baselines"]
+assert c.list_generations(pack)
+# Chunked upload through private staging, then a verified download.
+import io, tempfile
+from openaevc import chunked
+blob = bytes((i * 7 + 3) % 256 for i in range(2 * 65536 + 5))
+with tempfile.NamedTemporaryFile() as f:
+    f.write(blob)
+    f.flush()
+    manifest = chunked.upload_file(c, f.name, chunk_size=65536)
+out = io.BytesIO()
+chunked.download(c, manifest, out)
+assert out.getvalue() == blob
 c.get_object(candidate)
 for e in c.events(kinds=["changepack.promoted"]):
     assert e["body"]["pack"] == pack

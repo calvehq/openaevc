@@ -1,0 +1,42 @@
+seed 0x5eed0008
+step 38: Reopen P0 eg=2: model expects CapabilityRevoked, runtime answered CapabilityExpired: grant grt_agkb6kl4abzytgng5flcee6e24 expired
+
+   0 a1 Create                       want Forbidden              got Forbidden
+   1 a2 Delegate a0/G0 -> p4 ["changepack.*", "execution.start", "execution.cancel", "kv.write", "namespace.read", "object.read", "verification.run", "baseline.create", "evidence.append", "grant.issue", "grant.revoke"] d=1 ttl=15002 want OK                     got OK
+   2 a1 Revoke a2                    want OK                     got OK
+   3 a0 Create                       want Forbidden              got Forbidden
+   4 a2 Create                       want Forbidden              got Forbidden
+   5 a2 Create                       want Forbidden              got Forbidden
+   6 a2 Create                       want Forbidden              got Forbidden
+   7 a2 Create                       want Forbidden              got Forbidden
+   8 a2 Create                       want Forbidden              got Forbidden
+   9 a0 Create                       want Forbidden              got Forbidden
+  10 a0 Create                       want Forbidden              got Forbidden
+  11 a1 Create                       want OK                     got OK
+  12 a0 Revoke a0                    want OK                     got OK
+  13 a0 Reopen P0 eg=2               want Forbidden              got Forbidden
+  14 a2 Delegate a1/G1 -> p5 ["changepack.*", "execution.start", "execution.cancel", "kv.write", "namespace.read", "object.read", "verification.run", "baseline.create", "grant.issue", "grant.revoke"] d=1 ttl=6001 packs=["P0"] want OK                     got OK
+  15 a2 Reopen P0 eg=1               want InvalidTransition      got InvalidTransition
+  16 a1 AddWork P0 eg=2              want CapabilityRevoked      got CapabilityRevoked
+  17 a0 Seal P0 eg=1                 want Forbidden              got Forbidden
+  18 a0 Promote P0 g=1               want Forbidden              got Forbidden
+  19 a1 Abandon P0 eg=1              want CapabilityRevoked      got CapabilityRevoked
+  20 a0 Reopen P0 eg=1               want Forbidden              got Forbidden
+  21 a0 Create                       want Forbidden              got Forbidden
+  22 a1 Regrant a2                   want OK                     got OK
+  23 a1 Reopen P0 eg=1               want CapabilityRevoked      got CapabilityRevoked
+  24 a2 AddWork P0 eg=1              want OK                     got OK
+  25 a0 Create                       want Forbidden              got Forbidden
+  26    Advance 9999 ms
+  27 a2 Start P0 eg=2                want CapabilityExpired      got CapabilityExpired
+  28 a0 AddWork P0 eg=2              want Forbidden              got Forbidden
+  29 a0 AddWork P0 eg=1              want Forbidden              got Forbidden
+  30 a1 Create                       want CapabilityRevoked      got CapabilityRevoked
+  31 a1 Seal P0 eg=2                 want CapabilityRevoked      got CapabilityRevoked
+  32 a1 AddWork P0 eg=2              want CapabilityRevoked      got CapabilityRevoked
+  33 replay of an accepted envelope
+  34 a2 Promote P0 g=2               want CapabilityExpired      got CapabilityExpired
+  35    Advance 3000 ms
+  36    Advance 6003 ms
+  37 a0 Abandon P0 eg=1              want Forbidden              got Forbidden
+  38 a1 Reopen P0 eg=2               want CapabilityRevoked      got CapabilityExpired

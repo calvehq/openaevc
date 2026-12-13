@@ -37,6 +37,8 @@ fn samples(h: &Harness, ns: NamespaceId, subject: PrincipalId, issuer: &Identity
             entrypoint: "x".into(),
             artifact_digest: d,
             approved_host_capabilities: vec![],
+            legacy_external_apply: false,
+            approve_unconfined: true,
         },
         Command::UnregisterExtension {
             extension: "org.x.y".into(),
@@ -98,6 +100,7 @@ fn samples(h: &Harness, ns: NamespaceId, subject: PrincipalId, issuer: &Identity
         Command::ReopenChangePack {
             pack,
             expected_generation: 1,
+            baseline_context: None,
         },
         Command::AbandonChangePack {
             pack,
@@ -124,6 +127,7 @@ fn samples(h: &Harness, ns: NamespaceId, subject: PrincipalId, issuer: &Identity
             execution: exe,
             lease,
             effect: kv_set("a", "b"),
+            idempotency_key: None,
         },
         Command::AppendObservation {
             execution: exe,
@@ -133,6 +137,7 @@ fn samples(h: &Harness, ns: NamespaceId, subject: PrincipalId, issuer: &Identity
             blob: None,
             related_resources: vec![],
             related_effects: vec![],
+            blob_ref: None,
         },
         Command::CompleteExecution {
             execution: exe,
@@ -155,6 +160,7 @@ fn samples(h: &Harness, ns: NamespaceId, subject: PrincipalId, issuer: &Identity
             schema: None,
             sources: vec![],
             extension: None,
+            payload_ref: None,
         },
         Command::RunVerification {
             pack,
@@ -162,6 +168,7 @@ fn samples(h: &Harness, ns: NamespaceId, subject: PrincipalId, issuer: &Identity
             verifier: "org.x.v".into(),
             config: None,
             evidence: vec![],
+            rerun_of: None,
         },
         Command::RunEvaluation {
             pack,
@@ -188,6 +195,25 @@ fn samples(h: &Harness, ns: NamespaceId, subject: PrincipalId, issuer: &Identity
             digest: d,
             bytes: vec![0],
         },
+        Command::PutImmutableObjects {
+            objects: vec![ObjectUpload {
+                digest: d,
+                bytes: vec![0],
+            }],
+        },
+        Command::BeginUpload {
+            manifest: ObjectUpload {
+                digest: d,
+                bytes: vec![0],
+            },
+        },
+        Command::PutStagedChunk {
+            manifest: d,
+            index: 0,
+            bytes: vec![0],
+        },
+        Command::FinalizeUpload { manifest: d },
+        Command::AbortUpload { manifest: d },
     ]
 }
 
@@ -220,8 +246,14 @@ fn query_samples(h: &Harness, subject: PrincipalId) -> Vec<Query> {
         Query::GetDependencyClosure {
             node: node.clone(),
             reverse: false,
+            max_depth: None,
+            limit: None,
         },
-        Query::GetAffectedNodes { node },
+        Query::GetAffectedNodes {
+            node,
+            max_depth: None,
+            limit: None,
+        },
         Query::GetReadyWork { pack: None },
         Query::GetBlockedWork { pack: None },
         Query::GetExecution {
@@ -230,6 +262,9 @@ fn query_samples(h: &Harness, subject: PrincipalId) -> Vec<Query> {
         Query::ListExecutions {
             pack: None,
             state: None,
+            work_unit: None,
+            after: None,
+            limit: None,
         },
         Query::GetEvidence { digest: d },
         Query::GetVerification { digest: d },
@@ -245,9 +280,19 @@ fn query_samples(h: &Harness, subject: PrincipalId) -> Vec<Query> {
         Query::ValidateBaseline { digest: d },
         Query::GetBaselineClosure {
             baseline: h.ids_next(),
+            after: None,
+            limit: None,
         },
-        Query::GetObjectClosure { digest: d },
-        Query::GetPackClosure { digest: d },
+        Query::GetObjectClosure {
+            digest: d,
+            after: None,
+            limit: None,
+        },
+        Query::GetPackClosure {
+            digest: d,
+            after: None,
+            limit: None,
+        },
         Query::GetObject { digest: d },
         Query::HasObject { digests: vec![d] },
         Query::ComputeMissingObjects { digests: vec![d] },
@@ -263,6 +308,51 @@ fn query_samples(h: &Harness, subject: PrincipalId) -> Vec<Query> {
         },
         Query::GetJournalCheckpoint {},
         Query::ListExtensions {},
+        Query::GetTranscript { digest: d },
+        Query::GetReceipt { digest: d },
+        Query::ListReceipts {
+            caller: None,
+            after: None,
+            limit: None,
+        },
+        Query::ListManifestChunks {
+            manifest: d,
+            after: None,
+            limit: None,
+        },
+        Query::GetUpload {
+            manifest: d,
+            after: None,
+            limit: None,
+        },
+        Query::ListChangePacks {
+            state: None,
+            after: None,
+            limit: None,
+            authoritative: None,
+        },
+        Query::ListPackResults {
+            pack,
+            result: None,
+            generation: None,
+            after: None,
+            limit: None,
+        },
+        Query::GetPackStatus { pack },
+        Query::ListBaselines {
+            after: None,
+            limit: None,
+        },
+        Query::CompareBaselines {
+            a: h.ids_next(),
+            b: h.ids_next(),
+        },
+        Query::GetProjectionHealth {},
+        Query::ListGenerations {
+            pack,
+            after: None,
+            limit: None,
+        },
     ]
 }
 
