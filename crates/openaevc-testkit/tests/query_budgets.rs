@@ -182,3 +182,25 @@ fn event_pages_need_namespace_read_and_protocol_0_2() {
         ErrorCode::ProtocolVersionUnsupported
     );
 }
+
+#[test]
+fn a_requested_page_is_clamped_to_max_page() {
+    let h = Harness::with_config(|c| c.max_page = 3);
+    let root = Identity::generate();
+    let ns = h.create_namespace(&root);
+    for _ in 0..5 {
+        h.create_pack(&root, ns);
+    }
+    let v = h
+        .client(&root, ns)
+        .query(Query::ListChangePacks {
+            state: None,
+            after: None,
+            limit: Some(1000),
+            authoritative: Some(true),
+        })
+        .unwrap();
+    let packs = v["packs"].as_array().expect("paged answer");
+    assert_eq!(packs.len(), 3, "a larger limit is clamped: {v}");
+    assert!(v["next"].is_string(), "more remain behind the cursor: {v}");
+}

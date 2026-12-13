@@ -42,8 +42,8 @@ All figures come from one host: Intel i5-8300H (4 vCPUs under WSL2, Linux 6.6), 
 | Contention | another Namespace's query or command during a slow extension call | before D7: the whole remaining call (816–2 820 ms); after: 0.2–1.2 ms (baseline 0.2–1.1 ms) | D7 stall measurements |
 | Lookups per query | — | **not measured** (needs store instrumentation; part of the derived-index work) | |
 | Recovery scan with a crash backlog | — | **not measured** (startup above has no backlog) | |
-| Large objects | chunked throughput and RSS | **not measurable yet** (D9 not implemented) | |
-| Indexed first page / status read at L | — | **not measurable yet** (no derived index; O10 step B) | |
+| Large objects | peak RSS during chunked admission | 96 MiB admission: RSS +2 MiB; a 2^63-byte claim refused at decode with < 4 MiB growth. Exchange (Scenario K, 160 MiB growth bound): in-process SQLite 300 MiB profile +37 MiB; remote daemon +76 to +103 MiB at 24 and 300 MiB. Throughput is **not measured** | `chunked_rss.rs`; `scenario.k` |
+| Indexed first page / status read at L | — | **not measured**. The derived index exists (ADR 0030), but the targets need the reference environment | |
 
 ## Proposed decision
 
@@ -76,7 +76,8 @@ All figures come from one host: Intel i5-8300H (4 vCPUs under WSL2, Linux 6.6), 
 - R-06 can be closed as "defer" if the owner accepts decision 3.
 - The derived-index work must report scanned rows, cache hits, bytes and projection lag (§9.3),
   and measure first-page latency at L/XL against decision 6.
-- The large-object measurements (§18.2.1) are added when D9 lands.
+- The large-object RSS measurements are recorded above. Throughput on the reference
+  environment is still to be measured.
 - SHA-256 throughput bounds large-object admission (INV-053 re-hashes the content). At this
   host's 33 MB/s, a 4 GiB manifest needs about 2 minutes of hashing. That is recorded for the D9
   design, not optimised here.
