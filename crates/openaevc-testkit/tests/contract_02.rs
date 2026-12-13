@@ -548,6 +548,23 @@ fn external_verifier_failure_after_spawn_is_indeterminate_and_never_auto_retried
         .as_str()
         .unwrap()
         .to_owned();
+    // AEVC-QRY-0007: the unknown external outcome is reported as such, never as success,
+    // failure or cancellation.
+    let op = |inv: &str| {
+        h.client(&root, ns)
+            .query(Query::GetOperationStatus {
+                request: None,
+                caller: None,
+                execution: None,
+                invocation: Some(inv.into()),
+            })
+            .unwrap()
+    };
+    let s = op(&id);
+    assert_eq!(s["status"], "INDETERMINATE");
+    assert_eq!(s["outcome_known"], false);
+    assert_eq!(s["reconciliation_required"], true);
+    assert_eq!(s["invocation"]["latest_for_subject"], id.as_str());
     // No implicit re-run: an explicit rerun_of naming the indeterminate invocation is required.
     let e = verify(
         &h,
@@ -590,6 +607,28 @@ fn external_verifier_failure_after_spawn_is_indeterminate_and_never_auto_retried
     );
     let inv = v.provenance.invocation.unwrap();
     assert_eq!(inv.rerun_of.as_deref(), Some(id.as_str()));
+    let s = op(&inv.invocation_id);
+    assert_eq!(s["status"], "COMPLETED");
+    assert_eq!(s["outcome_known"], true);
+    assert_eq!(
+        s["invocation"]["result"],
+        serde_json::to_value(r.result.digest.unwrap()).unwrap()
+    );
+    assert_eq!(
+        s["invocation"]["rerun_history"][0]["invocation"],
+        id.as_str()
+    );
+    assert_eq!(
+        s["invocation"]["rerun_history"][0]["state"],
+        "INDETERMINATE"
+    );
+    // The indeterminate record is kept; only the subject's latest invocation moved on.
+    let s = op(&id);
+    assert_eq!(s["status"], "INDETERMINATE");
+    assert_eq!(
+        s["invocation"]["latest_for_subject"],
+        inv.invocation_id.as_str()
+    );
     assert_eq!(inv.side_effect_class, SideEffectClass::External);
     assert_eq!(inv.runner, "unconfined-native");
     assert!(inv

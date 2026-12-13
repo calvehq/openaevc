@@ -477,6 +477,22 @@ fn query_samples(subject: PrincipalId) -> Vec<Query> {
             b: fresh(),
         },
         Query::GetProjectionHealth {},
+        Query::GetOperationStatus {
+            request: Some(fresh()),
+            caller: None,
+            execution: None,
+            invocation: None,
+        },
+        Query::ListEventPage {
+            after: 0,
+            limit: None,
+            kinds: vec![],
+        },
+        Query::ListEvidenceReferences {
+            evidence: d,
+            after: None,
+            limit: None,
+        },
     ]
 }
 

@@ -296,6 +296,21 @@ export class Client {
     return this.query({ type: "GetPackStatus", pack });
   }
 
+  /** AEVC-QRY-0007: name exactly one of request (optionally with caller), execution or invocation. */
+  getOperationStatus(op: { request?: string; caller?: string; execution?: string; invocation?: string }): Promise<any> {
+    return this.query(prune({ type: "GetOperationStatus", ...op }));
+  }
+
+  /** AEVC-QRY-0008: a bounded journal page; follow `next` until `complete` is true. */
+  listEventPage(opts: { after?: number; limit?: number; kinds?: string[] } = {}): Promise<any> {
+    return this.query(prune({ type: "ListEventPage", after: opts.after ?? 0, limit: opts.limit, kinds: opts.kinds }));
+  }
+
+  /** AEVC-QRY-0010: results citing an evidence object, within its subject pack. */
+  listEvidenceReferences(evidence: string, opts: { after?: number; limit?: number } = {}): Promise<any> {
+    return this.query(prune({ type: "ListEvidenceReferences", evidence, ...opts }));
+  }
+
   listPackResults(pack: string, opts: { result?: string; generation?: number; after?: number; limit?: number } = {}): Promise<any> {
     return this.query(prune({ type: "ListPackResults", pack, ...opts }));
   }

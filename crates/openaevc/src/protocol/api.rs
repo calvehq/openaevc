@@ -644,9 +644,6 @@ pub enum Query {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<u32>,
     },
-    /// *(v0.2, AEVC-LIFE-0012)* ChangePacks, optionally of one state, paged by pack ID. Served
-    /// from the derived index when usable, otherwise (or with `authoritative`) by scanning the
-    /// authoritative packs; the result names which (`index`). Presentation only.
     /// *(v0.2, AEVC-QRY-0001)* A pack's evidence, verifications, evaluations and decisions in
     /// creation order, optionally of one type and generation.
     ListPackResults {
@@ -679,6 +676,9 @@ pub enum Query {
     },
     /// *(v0.2, AEVC-QRY-0005)* Health of the derived indexes.
     GetProjectionHealth {},
+    /// *(v0.2, AEVC-LIFE-0012)* ChangePacks, optionally of one state, paged by pack ID. Served
+    /// from the derived index when usable, otherwise (or with `authoritative`) by scanning the
+    /// authoritative packs; the result names which (`index`). Presentation only.
     ListChangePacks {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         state: Option<crate::protocol::PackState>,
@@ -688,6 +688,40 @@ pub enum Query {
         limit: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         authoritative: Option<bool>,
+    },
+    /// *(v0.2, AEVC-QRY-0007)* Where one operation stands, read from authoritative records:
+    /// a command by `request` (of `caller`, by default the querying caller), an `execution`,
+    /// or an external verifier `invocation`. Exactly one of the three is named.
+    GetOperationStatus {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<RequestId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caller: Option<PrincipalId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        execution: Option<ExecutionId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        invocation: Option<String>,
+    },
+    /// *(v0.2, AEVC-QRY-0008)* One bounded page of the journal after `after`, optionally of
+    /// some event `kinds`: `{events, next, head, complete, scanned}`. At most `limit` events are
+    /// returned and at most the runtime's event-scan budget is read; `next` is the resume
+    /// cursor and `complete` says whether it reached `head`.
+    ListEventPage {
+        #[serde(default)]
+        after: Sequence,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        kinds: Vec<String>,
+    },
+    /// *(v0.2, AEVC-QRY-0010)* The recorded results that cite an evidence object, read from
+    /// the typed records of its subject pack, keyset-paged by result sequence.
+    ListEvidenceReferences {
+        evidence: Digest,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
     },
 }
 
@@ -732,6 +766,9 @@ impl Query {
         "ListManifestChunks",
         "GetUpload",
         "ListChangePacks",
+        "GetOperationStatus",
+        "ListEventPage",
+        "ListEvidenceReferences",
         "ListPackResults",
         "GetPackStatus",
         "ListBaselines",
@@ -780,6 +817,9 @@ impl Query {
             Query::ListManifestChunks { .. } => "ListManifestChunks",
             Query::GetUpload { .. } => "GetUpload",
             Query::ListChangePacks { .. } => "ListChangePacks",
+            Query::GetOperationStatus { .. } => "GetOperationStatus",
+            Query::ListEventPage { .. } => "ListEventPage",
+            Query::ListEvidenceReferences { .. } => "ListEvidenceReferences",
             Query::ListPackResults { .. } => "ListPackResults",
             Query::GetPackStatus { .. } => "GetPackStatus",
             Query::ListBaselines { .. } => "ListBaselines",
@@ -937,7 +977,7 @@ mod tests {
     #[test]
     fn every_command_and_query_name_is_listed() {
         assert_eq!(Command::NAMES.len(), 39);
-        assert_eq!(Query::NAMES.len(), 44);
+        assert_eq!(Query::NAMES.len(), 47);
         assert!(Command::NAMES.contains(&"PromoteChangePack"));
         assert!(Query::NAMES.contains(&"GetBaselineClosure"));
     }

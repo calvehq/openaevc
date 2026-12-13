@@ -154,6 +154,13 @@ Immutable objects are never reinterpreted: an incompatible object change introdu
   result has 1,025 facts (`fixtures/data-roots/v0.1.0/oversized-result/`): the root opens, serves its history unchanged
   and is refused only over that result.
 
+- **New 0.2 queries.** `GetOperationStatus`, `ListEventPage` and `ListEvidenceReferences` are
+  protocol-0.2 queries: a 0.1 request naming them is refused (`PROTOCOL_VERSION_UNSUPPORTED`),
+  and no 0.1 query changed shape. Every query answer is now bounded by
+  `max_query_response_bytes` (default 64 MiB); an answer over it fails `RESOURCE_LIMIT` instead of
+  being returned, which affects 0.1 clients only for answers of that size. A 0.2 subscription
+  whose cursor is ahead of the journal head is refused; a 0.1 subscription is unchanged.
+
 ### Integrator requirements for v0.2 (SDKs, Calve)
 
 - **Unconfined approval.** On a host whose runner is `unconfined-native`, pass the approval with

@@ -62,6 +62,10 @@ pub struct RuntimeSection {
     pub heartbeat_interval_ms: u64,
     pub audit_denials: bool,
     pub max_page: u32,
+    /// Largest query answer in bytes (AEVC-QRY-0009; default 64 MiB).
+    pub max_query_response_bytes: usize,
+    /// Journal events one `ListEventPage` reads at most (default 10 000).
+    pub max_event_scan: u32,
     /// Commands that may hold or await one Namespace's writer lock (`RESOURCE_LIMIT` beyond).
     pub max_namespace_queue: usize,
     /// Largest `blob_manifest` content admitted (AEVC-XCH-0005; default 4 GiB).
@@ -88,6 +92,8 @@ impl Default for RuntimeSection {
             heartbeat_interval_ms: d.heartbeat_interval_ms,
             audit_denials: d.audit_denials,
             max_page: d.max_page,
+            max_query_response_bytes: d.max_query_response_bytes,
+            max_event_scan: d.max_event_scan,
             max_namespace_queue: d.max_namespace_queue,
             max_blob_total_length: d.max_blob_total_length,
             max_inflight_per_principal: d.max_inflight_per_principal,

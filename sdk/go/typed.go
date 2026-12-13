@@ -205,6 +205,28 @@ func (c *Client) GetPackStatus(pack string) (any, error) {
 	return c.Query(map[string]any{"type": "GetPackStatus", "pack": pack})
 }
 
+// GetOperationStatus reports where one operation stands (AEVC-QRY-0007): name exactly one of
+// request (optionally with caller), execution or invocation; pass "" for the others.
+func (c *Client) GetOperationStatus(request, caller, execution, invocation string) (any, error) {
+	return c.Query(with(map[string]any{"type": "GetOperationStatus"},
+		"request", request, "caller", caller, "execution", execution, "invocation", invocation))
+}
+
+// ListEventPage reads one bounded journal page (AEVC-QRY-0008); follow "next" until "complete".
+func (c *Client) ListEventPage(after int64, limit int, kinds []string) (any, error) {
+	q := with(map[string]any{"type": "ListEventPage", "after": after}, "limit", limit)
+	if len(kinds) > 0 {
+		q["kinds"] = kinds
+	}
+	return c.Query(q)
+}
+
+// ListEvidenceReferences pages the results citing an evidence object (AEVC-QRY-0010).
+func (c *Client) ListEvidenceReferences(evidence string, after int64, limit int) (any, error) {
+	return c.Query(with(map[string]any{"type": "ListEvidenceReferences", "evidence": evidence},
+		"after", after, "limit", limit))
+}
+
 // ListPackResults pages a pack's results ("" result type for all).
 func (c *Client) ListPackResults(pack, result string, generation, after int64, limit int) (any, error) {
 	return c.Query(with(map[string]any{"type": "ListPackResults", "pack": pack},

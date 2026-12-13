@@ -353,6 +353,22 @@ fn query_samples(h: &Harness, subject: PrincipalId) -> Vec<Query> {
             after: None,
             limit: None,
         },
+        Query::GetOperationStatus {
+            request: Some(h.ids_next()),
+            caller: None,
+            execution: None,
+            invocation: None,
+        },
+        Query::ListEventPage {
+            after: 0,
+            limit: None,
+            kinds: vec![],
+        },
+        Query::ListEvidenceReferences {
+            evidence: Digest::ZERO,
+            after: None,
+            limit: None,
+        },
     ]
 }
 

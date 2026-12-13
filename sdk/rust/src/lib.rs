@@ -675,6 +675,51 @@ pub trait TypedClient: OpenAevcClient {
         self.query(Query::GetPackStatus { pack })
     }
 
+    /// AEVC-QRY-0007: name exactly one of `request` (with an optional `caller`), `execution`
+    /// or `invocation`.
+    fn get_operation_status(
+        &self,
+        request: Option<RequestId>,
+        caller: Option<PrincipalId>,
+        execution: Option<ExecutionId>,
+        invocation: Option<String>,
+    ) -> impl Future<Output = Result<Value>> + Send {
+        self.query(Query::GetOperationStatus {
+            request,
+            caller,
+            execution,
+            invocation,
+        })
+    }
+
+    /// AEVC-QRY-0008: one bounded journal page; follow `next` until `complete`.
+    fn list_event_page(
+        &self,
+        after: Sequence,
+        limit: Option<u32>,
+        kinds: Vec<String>,
+    ) -> impl Future<Output = Result<Value>> + Send {
+        self.query(Query::ListEventPage {
+            after,
+            limit,
+            kinds,
+        })
+    }
+
+    /// AEVC-QRY-0010: the results citing an evidence object, within its subject pack.
+    fn list_evidence_references(
+        &self,
+        evidence: Digest,
+        after: Option<u64>,
+        limit: Option<u32>,
+    ) -> impl Future<Output = Result<Value>> + Send {
+        self.query(Query::ListEvidenceReferences {
+            evidence,
+            after,
+            limit,
+        })
+    }
+
     fn list_pack_results(
         &self,
         pack: PackId,

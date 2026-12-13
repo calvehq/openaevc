@@ -78,6 +78,7 @@ pub const COMMAND_FIELDS_0_2: &[(&str, &str)] = &[
 /// Queries introduced by protocol 0.2.
 pub const QUERIES_0_2: &[&str] = &[
     "CompareBaselines",
+    "GetOperationStatus",
     "GetPackStatus",
     "GetProjectionHealth",
     "GetReceipt",
@@ -85,6 +86,8 @@ pub const QUERIES_0_2: &[&str] = &[
     "GetUpload",
     "ListBaselines",
     "ListChangePacks",
+    "ListEventPage",
+    "ListEvidenceReferences",
     "ListGenerations",
     "ListManifestChunks",
     "ListPackResults",

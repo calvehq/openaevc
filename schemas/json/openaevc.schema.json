@@ -4590,7 +4590,7 @@
             "type",
             "pack"
           ],
-          "description": "*(v0.2, AEVC-LIFE-0012)* ChangePacks, optionally of one state, paged by pack ID. Served\nfrom the derived index when usable, otherwise (or with `authoritative`) by scanning the\nauthoritative packs; the result names which (`index`). Presentation only.\n*(v0.2, AEVC-QRY-0001)* A pack's evidence, verifications, evaluations and decisions in\ncreation order, optionally of one type and generation."
+          "description": "*(v0.2, AEVC-QRY-0001)* A pack's evidence, verifications, evaluations and decisions in\ncreation order, optionally of one type and generation."
         },
         {
           "type": "object",
@@ -4693,7 +4693,93 @@
           },
           "required": [
             "type"
-          ]
+          ],
+          "description": "*(v0.2, AEVC-LIFE-0012)* ChangePacks, optionally of one state, paged by pack ID. Served\nfrom the derived index when usable, otherwise (or with `authoritative`) by scanning the\nauthoritative packs; the result names which (`index`). Presentation only."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "GetOperationStatus"
+            },
+            "request": {
+              "$ref": "#/$defs/RequestId"
+            },
+            "caller": {
+              "$ref": "#/$defs/PrincipalId"
+            },
+            "execution": {
+              "$ref": "#/$defs/ExecutionId"
+            },
+            "invocation": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "description": "*(v0.2, AEVC-QRY-0007)* Where one operation stands, read from authoritative records:\na command by `request` (of `caller`, by default the querying caller), an `execution`,\nor an external verifier `invocation`. Exactly one of the three is named."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "ListEventPage"
+            },
+            "after": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0,
+              "default": 0
+            },
+            "limit": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "kinds": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "description": "*(v0.2, AEVC-QRY-0008)* One bounded page of the journal after `after`, optionally of\nsome event `kinds`: `{events, next, head, complete, scanned}`. At most `limit` events are\nreturned and at most the runtime's event-scan budget is read; `next` is the resume\ncursor and `complete` says whether it reached `head`."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "ListEvidenceReferences"
+            },
+            "evidence": {
+              "$ref": "#/$defs/Digest"
+            },
+            "after": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "limit": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "type",
+            "evidence"
+          ],
+          "description": "*(v0.2, AEVC-QRY-0010)* The recorded results that cite an evidence object, read from\nthe typed records of its subject pack, keyset-paged by result sequence."
         }
       ]
     },

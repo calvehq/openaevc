@@ -46,6 +46,10 @@ assert any(r["type"] == "verification" for r in c.list_pack_results(pack)["resul
 assert pack in [p["pack"] for p in c.list_change_packs(state="PROMOTED")["packs"]]
 assert c.list_baselines()["baselines"]
 assert c.list_generations(pack)
+op = c.get_operation_status(execution=lease["execution"])
+assert op["status"] == "COMPLETED" and op["outcome_known"], op
+jp = c.list_event_page(limit=5)
+assert len(jp["events"]) <= 5 and "complete" in jp and jp["head"] >= jp["next"], jp
 # Chunked upload through private staging, then a verified download.
 import io, tempfile
 from openaevc import chunked

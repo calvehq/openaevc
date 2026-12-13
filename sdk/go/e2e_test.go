@@ -78,6 +78,14 @@ func TestE2E(t *testing.T) {
 	if err != nil || st.(map[string]any)["state"] != "PROMOTED" || st.(map[string]any)["blocked"] != false {
 		t.Fatalf("pack status %v %v", st, err)
 	}
+	op, err := c.GetOperationStatus("", "", lease["execution"].(string), "")
+	if err != nil || op.(map[string]any)["status"] != "COMPLETED" || op.(map[string]any)["outcome_known"] != true {
+		t.Fatalf("operation status %v %v", op, err)
+	}
+	jp, err := c.ListEventPage(0, 5, nil)
+	if err != nil || len(jp.(map[string]any)["events"].([]any)) > 5 {
+		t.Fatalf("event page %v %v", jp, err)
+	}
 	listed, err := c.ListChangePacks("PROMOTED", "", 0, false)
 	if err != nil || len(listed.(map[string]any)["packs"].([]any)) == 0 {
 		t.Fatalf("list change packs %v %v", listed, err)

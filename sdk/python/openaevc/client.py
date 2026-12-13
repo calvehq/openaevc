@@ -254,6 +254,21 @@ class Client:
     def get_pack_status(self, pack: str) -> dict:
         return self.query({"type": "GetPackStatus", "pack": pack})
 
+    def get_operation_status(self, request: str | None = None, caller: str | None = None,
+                             execution: str | None = None, invocation: str | None = None) -> dict:
+        """AEVC-QRY-0007: name exactly one of request (optionally with caller), execution or invocation."""
+        return self.query(prune({"type": "GetOperationStatus", "request": request, "caller": caller,
+                                 "execution": execution, "invocation": invocation}))
+
+    def list_event_page(self, after: int = 0, limit: int | None = None, kinds: list | None = None) -> dict:
+        """AEVC-QRY-0008: a bounded journal page; follow "next" until "complete" is true."""
+        return self.query(prune({"type": "ListEventPage", "after": after, "limit": limit, "kinds": kinds}))
+
+    def list_evidence_references(self, evidence: str, after: int | None = None, limit: int | None = None) -> dict:
+        """AEVC-QRY-0010: results citing an evidence object, within its subject pack."""
+        return self.query(prune({"type": "ListEvidenceReferences", "evidence": evidence, "after": after,
+                                 "limit": limit}))
+
     def list_pack_results(self, pack: str, result: str | None = None, generation: int | None = None,
                           after: int | None = None, limit: int | None = None) -> dict:
         return self.query(prune({"type": "ListPackResults", "pack": pack, "result": result,

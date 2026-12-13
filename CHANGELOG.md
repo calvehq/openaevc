@@ -118,6 +118,21 @@ Work toward protocol 0.2.0. Data root schema stays 1 (no DDL change).
   `approve_unconfined`) and `linux-bwrap`; no fallback (AEVC-EXT-0005, 0013–0015, ADR 0021).
 
 ### Added
+- Query protocol (plan §10, ADR 0042):
+  - `GetOperationStatus` (AEVC-QRY-0007): where a command, execution or external invocation
+    stands, read from the existing request records, receipts, executions and invocation
+    records. An unrecorded command is `NOT_RECORDED` or `UNKNOWN`, never failed; lost
+    executions and indeterminate invocations require reconciliation.
+  - `ListEventPage` (AEVC-QRY-0008): a bounded journal page with `next`, `head` and
+    `complete`; a cursor ahead of the head is refused. Protocol-0.2 subscriptions refuse such
+    a cursor too (AEVC-EVT-0007).
+  - `ListEvidenceReferences` (AEVC-QRY-0010): typed citations of an evidence object within its
+    subject pack, confirmed from the immutable result objects.
+  - Response budget (AEVC-QRY-0009): `max_query_response_bytes` (default 64 MiB); a larger
+    answer fails `RESOURCE_LIMIT` and is never truncated. `max_event_scan` (default 10 000)
+    bounds one `ListEventPage`. Paged answers carry `source_seq`.
+  - SDK helpers in Rust, TypeScript, Python and Go: `get_operation_status`, `list_event_page`,
+    `list_evidence_references`.
 - Step 7b (M11): tests for MA-05 (partial verifier output, including crashes around recording
   and the daemon path), MA-13/14 (writer ownership with real daemon processes) and MA-28 (frozen
   v0.1.0 clients against the v0.2 daemon), plus the missing assertions of 17 other MA scenarios

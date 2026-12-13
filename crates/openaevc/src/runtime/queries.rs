@@ -106,6 +106,22 @@ pub(crate) fn dispatch(tx: &Tx<'_>, ctx: &Ctx, q: Query) -> Result<Value> {
             out.truncate(limit);
             to_json(&out)
         }
+        ListEvidenceReferences {
+            evidence,
+            after,
+            limit,
+        } => {
+            read(tx)?;
+            crate::runtime::inspect::evidence_references(tx, evidence, after, limit)
+        }
+        ListEventPage {
+            after,
+            limit,
+            kinds,
+        } => {
+            read(tx)?;
+            crate::runtime::inspect::event_page(tx, after, limit, &kinds)
+        }
         GetObject { digest } => {
             object_read(tx)?;
             crate::runtime::check_protected(tx, ctx, &digest)?;
@@ -193,7 +209,7 @@ pub(crate) fn dispatch(tx: &Tx<'_>, ctx: &Ctx, q: Query) -> Result<Value> {
                 .last()
                 .and_then(|l| l["generation"].as_u64())
                 .filter(|&l| history.last().is_some_and(|(_, g)| g.generation > l));
-            Ok(json!({"generations": out, "next": next}))
+            Ok(json!({"generations": out, "next": next, "source_seq": tx.head_seq()}))
         }
         GetActiveChangeGraph { pack } => {
             read(tx)?;
@@ -321,7 +337,7 @@ pub(crate) fn dispatch(tx: &Tx<'_>, ctx: &Ctx, q: Query) -> Result<Value> {
                     out.push(e);
                 }
             }
-            Ok(json!({"executions": out, "next": next}))
+            Ok(json!({"executions": out, "next": next, "source_seq": tx.head_seq()}))
         }
         GetEvidence { digest } => {
             typed_object(tx, ctx, digest, crate::protocol::ObjectKind::Evidence)
@@ -411,6 +427,29 @@ pub(crate) fn dispatch(tx: &Tx<'_>, ctx: &Ctx, q: Query) -> Result<Value> {
         GetProjectionHealth {} => {
             read(tx)?;
             crate::runtime::inspect::projection_health(tx)
+        }
+        GetOperationStatus {
+            request,
+            caller,
+            execution,
+            invocation,
+        } => {
+            read(tx)?;
+            if caller.is_some() && request.is_none() {
+                return Err(crate::protocol::err::invalid(
+                    "caller is only meaningful with request",
+                ));
+            }
+            let caller = caller.unwrap_or(ctx.caller);
+            if request.is_some() && caller != ctx.caller {
+                object_read(tx)?;
+            }
+            crate::runtime::inspect::operation_status(
+                tx,
+                request.map(|r| (caller, r)),
+                execution,
+                invocation,
+            )
         }
         ListChangePacks {
             state,
@@ -546,7 +585,7 @@ pub(crate) fn dispatch(tx: &Tx<'_>, ctx: &Ctx, q: Query) -> Result<Value> {
                     receipts.push(json!({"digest": d, "receipt": r}));
                 }
             }
-            Ok(json!({"receipts": receipts, "next": next}))
+            Ok(json!({"receipts": receipts, "next": next, "source_seq": tx.head_seq()}))
         }
         ListObjectDigests { kind, after, limit } => {
             object_read(tx)?;
@@ -561,7 +600,7 @@ pub(crate) fn dispatch(tx: &Tx<'_>, ctx: &Ctx, q: Query) -> Result<Value> {
                 .iter()
                 .map(|(d, k)| json!({"digest": d, "kind": k}))
                 .collect();
-            Ok(json!({"objects": objects, "next": next}))
+            Ok(json!({"objects": objects, "next": next, "source_seq": tx.head_seq()}))
         }
     }
 }
@@ -701,7 +740,9 @@ fn closure_page(
         .flatten();
     let (gone, present): (Vec<crate::protocol::Digest>, Vec<crate::protocol::Digest>) =
         page.iter().copied().partition(|d| missing.contains(d));
-    Ok(json!({"root": root, "objects": present, "missing": gone, "next": next}))
+    Ok(
+        json!({"root": root, "objects": present, "missing": gone, "next": next, "source_seq": tx.head_seq()}),
+    )
 }
 
 fn closure_json(tx: &Tx<'_>, root: crate::protocol::Digest) -> Result<Value> {

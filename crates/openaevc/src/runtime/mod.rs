@@ -88,6 +88,11 @@ pub struct RuntimeConfig {
     pub max_extension_frame: usize,
     /// Upper bound for paginated query results.
     pub max_page: u32,
+    /// Largest query answer, in bytes of its JSON encoding (AEVC-QRY-0009). A larger answer
+    /// fails `RESOURCE_LIMIT`; it is never truncated.
+    pub max_query_response_bytes: usize,
+    /// Journal events one `ListEventPage` reads at most (AEVC-QRY-0008).
+    pub max_event_scan: u32,
     /// Host-selected extension runner (AEVC-EXT-0015).
     pub extension_runner: crate::extension::host::Runner,
     /// Operations (`validate_effect`, `apply_effect`, `verify`, `evaluate`, `compose`) that may
@@ -136,6 +141,8 @@ impl Default for RuntimeConfig {
             extension_verify: Default::default(),
             max_extension_frame: 4 * 1024 * 1024,
             max_page: 1000,
+            max_query_response_bytes: 64 * 1024 * 1024,
+            max_event_scan: 10_000,
             extension_runner: crate::extension::host::Runner::Unconfined,
             confinement_required: vec![],
             extension_quota: None,
@@ -948,9 +955,27 @@ impl Runtime {
         // Results are canonical-encodable: absent fields are omitted, never null.
         let r = queries::dispatch(&tx, &ctx, req.envelope.body)
             .map(tx::strip)
-            .and_then(|v| Self::representable(version, v));
+            .and_then(|v| Self::representable(version, v))
+            .and_then(|v| self.within_response_budget(v));
         drop(tx);
         self.audited(&gate, ns, &ctx, "query", r)
+    }
+
+    /// AEVC-QRY-0009: an answer larger than the budget is refused whole, never truncated.
+    fn within_response_budget(&self, v: Value) -> Result<Value> {
+        let limit = self.shared.config.max_query_response_bytes;
+        let size = serde_json::to_vec(&v)
+            .map_err(|e| err::internal(format!("encode: {e}")))?
+            .len();
+        if size > limit {
+            let mut e = ProtocolError::new(
+                ErrorCode::ResourceLimit,
+                format!("the answer is {size} bytes, more than the {limit}-byte query response budget; narrow it (limit, after, max_depth) or use its paged form"),
+            );
+            e.retryable = false;
+            return Err(e);
+        }
+        Ok(v)
     }
 
     /// Records an authorization denial of an authenticated request (AEVC-AUTH-0007) and passes
@@ -997,8 +1022,16 @@ impl Runtime {
         self.check_fresh(&req.envelope)?;
         let tx = Tx::new(&self.shared, ns, ctx.principal)?;
         let r = authz(&tx, &ctx, "namespace.read", None);
+        let head = tx.head_seq();
         drop(tx);
         self.audited(&gate, ns, &ctx, "subscribe", r)?;
+        // AEVC-EVT-0007: a 0.2 subscriber resuming past the head is told so, never left waiting
+        // on a journal that is not the one its cursor came from.
+        if req.envelope.protocol_version != crate::protocol::PROTOCOL_0_1 && after > head {
+            return Err(err::invalid(format!(
+                "cursor {after} is ahead of the journal head {head}: the journal this cursor came from is not the one served here"
+            )));
+        }
         Ok(Subscription {
             filter: EventFilter {
                 namespace: ns,
@@ -1101,7 +1134,7 @@ impl Runtime {
 }
 
 /// Unix milliseconds embedded in a UUIDv7 request ID (AEVC-ID-0002).
-fn request_id_millis(id: &RequestId) -> u64 {
+pub(crate) fn request_id_millis(id: &RequestId) -> u64 {
     id.as_bytes()[..6]
         .iter()
         .fold(0u64, |acc, b| (acc << 8) | u64::from(*b))

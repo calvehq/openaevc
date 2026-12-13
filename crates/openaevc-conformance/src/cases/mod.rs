@@ -81,6 +81,9 @@ registry! {
     "graph.duplicate_edge", Runtime, ["AEVC-ACG-0004"], decisions::duplicate_edge;
     "execution.admission_precedence", Runtime, ["AEVC-EXE-0001", "AEVC-EXE-0002"], decisions::admission_precedence;
     "execution.worker_precedence", Runtime, ["AEVC-EXE-0004", "AEVC-EXE-0006"], decisions::worker_precedence;
+    "query.operation_status", Runtime, ["AEVC-QRY-0007"], runtime::operation_status;
+    "query.bounded_journal", Runtime, ["AEVC-QRY-0008", "AEVC-QRY-0009", "AEVC-EVT-0007"], runtime::bounded_journal;
+    "query.evidence_references", Runtime, ["AEVC-QRY-0010"], runtime::evidence_references;
     "query.inspection", Runtime, ["AEVC-QRY-0001", "AEVC-QRY-0002", "AEVC-QRY-0003", "AEVC-QRY-0004", "AEVC-QRY-0005", "AEVC-QRY-0006"], runtime::inspection;
     "lifecycle.promotion_requires_qualification", Runtime, ["AEVC-LIFE-0007"], runtime::requires_qualification;
     "graph.dependencies", Runtime, ["AEVC-ACG-0001", "AEVC-ACG-0002", "AEVC-ACG-0003"], runtime::graph;

@@ -177,7 +177,7 @@ pub(crate) fn list(
             .map(|p| format!("d:{}:{p}", d.change_counter));
         return Ok(json!({
             "packs": packs, "next": next, "index": "derived", "index_stale": stale,
-            "scanned": page.len(),
+            "scanned": page.len(), "source_seq": tx.head_seq(),
         }));
     }
     // Authoritative: every pack, filtered and ordered by ID; the snapshot is the journal head.
@@ -216,7 +216,7 @@ pub(crate) fn list(
         .map(|p| format!("a:{head}:{}", p.id));
     Ok(json!({
         "packs": page.iter().map(|p| entry(p)).collect::<Vec<_>>(), "next": next,
-        "index": "authoritative", "index_stale": false, "scanned": scanned,
+        "index": "authoritative", "index_stale": false, "scanned": scanned, "source_seq": head,
     }))
 }
 

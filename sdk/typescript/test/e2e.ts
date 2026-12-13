@@ -43,6 +43,10 @@ if (st.state !== "PROMOTED" || st.blocked) throw new Error(`pack status ${JSON.s
 if (!(await c.listPackResults(pack)).results.some((r: any) => r.type === "verification")) throw new Error("no verification listed");
 if (!(await c.listChangePacks({ state: "PROMOTED" })).packs.some((p: any) => p.pack === pack)) throw new Error("pack not listed");
 if (!(await c.listBaselines()).baselines.length) throw new Error("no baselines listed");
+const op = await c.getOperationStatus({ execution: lease.execution });
+if (op.status !== "COMPLETED" || !op.outcome_known) throw new Error(`operation status ${JSON.stringify(op)}`);
+const jp = await c.listEventPage({ limit: 5 });
+if (jp.events.length > 5 || jp.head < jp.next) throw new Error(`event page ${JSON.stringify(jp)}`);
 // Chunked upload through private staging, then a verified download.
 const blob = Uint8Array.from({ length: 2 * 65536 + 5 }, (_, i) => (i * 7 + 3) % 256);
 const manifest = await upload(c, (o, n) => blob.subarray(o, o + n), blob.length, 65536);

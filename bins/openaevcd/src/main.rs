@@ -269,6 +269,8 @@ async fn run(config: Config, migrate: bool) -> Result<(), String> {
         },
         max_extension_frame: config.extensions.max_frame_bytes,
         max_page: config.runtime.max_page,
+        max_query_response_bytes: config.runtime.max_query_response_bytes,
+        max_event_scan: config.runtime.max_event_scan,
         // The daemon has no command that invokes an extension-defined operation.
         offered_operations: vec![],
         max_namespace_queue: config.runtime.max_namespace_queue,

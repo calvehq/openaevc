@@ -208,3 +208,240 @@ pub(crate) fn projection_health(tx: &Tx<'_>) -> Result<Value> {
         "fallback": if usable { Value::Null } else { json!("authoritative scan") },
     }]}))
 }
+
+/// AEVC-QRY-0007 `GetOperationStatus`: one operation's position, read from the records that
+/// already decide it (request records and receipts, execution aggregates, invocation records).
+/// No query-only state exists. A missing command record is never reported as a failure.
+pub(crate) fn operation_status(
+    tx: &Tx<'_>,
+    request: Option<(crate::protocol::PrincipalId, crate::protocol::RequestId)>,
+    execution: Option<crate::protocol::ExecutionId>,
+    invocation: Option<String>,
+) -> Result<Value> {
+    let named = usize::from(request.is_some())
+        + usize::from(execution.is_some())
+        + usize::from(invocation.is_some());
+    if named != 1 {
+        return Err(err::invalid(
+            "GetOperationStatus names exactly one of request, execution or invocation",
+        ));
+    }
+    let source_seq = tx.head_seq();
+    if let Some((caller, request_id)) = request {
+        let operation = json!({"request": request_id, "caller": caller});
+        let receipt = match tx.rt.store.get_request(&caller, &request_id)? {
+            Some(rec) => match rec.receipt {
+                // Visible only when the receipt belongs to this Namespace.
+                Some(d) => tx
+                    .load_object(&d)?
+                    .map(|o| o.body::<crate::protocol::Receipt>().map(|r| (d, r)))
+                    .transpose()?,
+                None => None,
+            },
+            None => None,
+        };
+        if let Some((d, r)) = receipt {
+            return Ok(json!({
+                "operation": operation, "status": "COMPLETED", "outcome_known": true,
+                "reconciliation_required": false, "receipt": d, "command": r.command,
+                "result": r.result, "first_seq": r.first_seq, "last_seq": r.last_seq,
+                "completed_at": r.completed_at, "source_seq": source_seq,
+            }));
+        }
+        let now_ms = tx.now.unix_nanos() / 1_000_000;
+        let horizon = now_ms - i128::from(tx.rt.config.request_retention_ms);
+        let pruned = i128::from(crate::runtime::request_id_millis(&request_id)) < horizon;
+        let (status, detail) = if pruned {
+            ("UNKNOWN", "the request is older than the retention horizon: its record may have been pruned, and replay cannot establish its outcome")
+        } else {
+            ("NOT_RECORDED", "no committed record in this Namespace as of source_seq: a command still being processed may yet commit, and a refused command records none; resend the identical signed envelope to learn its outcome")
+        };
+        return Ok(json!({
+            "operation": operation, "status": status, "outcome_known": false,
+            "reconciliation_required": false, "detail": detail, "source_seq": source_seq,
+        }));
+    }
+    if let Some(id) = execution {
+        use crate::protocol::ExecutionState as S;
+        let e: crate::protocol::Execution = tx
+            .peek(records::EXECUTION, &records::key(&tx.ns, id))?
+            .ok_or_else(|| err::not_found(format!("execution {id} not found")).with_object(id))?;
+        let (status, known, reconcile) = match e.state {
+            S::Pending | S::Admitted | S::Starting | S::Running => ("IN_PROGRESS", false, false),
+            S::Succeeded => ("COMPLETED", true, false),
+            S::Failed => ("FAILED", true, false),
+            S::Cancelled => ("CANCELLED", true, false),
+            // Admitted effects stand; work the worker did not record is unknown.
+            S::Lost => ("LOST", false, true),
+        };
+        return Ok(json!({
+            "operation": {"execution": id}, "status": status, "outcome_known": known,
+            "reconciliation_required": reconcile,
+            "execution": {
+                "state": e.state, "pack": e.pack, "generation": e.generation,
+                "work_unit": e.work_unit, "attempt": e.attempt, "retry_of": e.retry_of,
+                "request_id": e.request_id, "failure": e.failure, "effects": e.effects.len(),
+                "finished_at": e.finished_at,
+            },
+            "source_seq": source_seq,
+        }));
+    }
+    let id = invocation.unwrap_or_default();
+    let load = |id: &str| -> Result<Option<records::InvocationRecord>> {
+        tx.peek(records::INVOCATION, &records::key(&tx.ns, id))
+    };
+    let rec = load(&id)?
+        .ok_or_else(|| err::not_found(format!("invocation {id} not found")).with_object(&id))?;
+    let (status, known, reconcile) = match rec.state.as_str() {
+        "COMPLETED" => ("COMPLETED", true, false),
+        // Started and never completed: external side effects may or may not have happened.
+        "INDETERMINATE" => ("INDETERMINATE", false, true),
+        _ => ("IN_PROGRESS", false, false),
+    };
+    let latest: Option<String> = tx.peek(
+        records::INVOCATION_LATEST,
+        &records::invocation_latest_key(&tx.ns, rec.pack, rec.generation, &rec.verifier),
+    )?;
+    // The rerun chain back from this invocation (bounded; each link is a durable record).
+    let mut history = vec![];
+    let mut prev = rec.rerun_of.clone();
+    while let Some(p) = prev.filter(|_| history.len() < 64) {
+        let r = load(&p)?;
+        history.push(json!({"invocation": p, "state": r.as_ref().map(|r| r.state.clone())}));
+        prev = r.and_then(|r| r.rerun_of);
+    }
+    Ok(json!({
+        "operation": {"invocation": id}, "status": status, "outcome_known": known,
+        "reconciliation_required": reconcile,
+        "invocation": {
+            "state": rec.state, "pack": rec.pack, "generation": rec.generation,
+            "verifier": rec.verifier, "started_at": rec.started_at, "rerun_of": rec.rerun_of,
+            "result": rec.result, "latest_for_subject": latest, "rerun_history": history,
+        },
+        "source_seq": source_seq,
+    }))
+}
+
+/// AEVC-QRY-0008 `ListEventPage`: a bounded journal page. The snapshot is the journal head when
+/// the read began; events committed later are left for the next page. A cursor ahead of the
+/// head (for example after a restore from an older backup) is refused rather than answered as
+/// "caught up".
+pub(crate) fn event_page(
+    tx: &Tx<'_>,
+    after: crate::protocol::Sequence,
+    limit: Option<u32>,
+    kinds: &[String],
+) -> Result<Value> {
+    let head = tx.head_seq();
+    if after > head {
+        return Err(err::invalid(format!(
+            "cursor {after} is ahead of the journal head {head}: the journal this cursor came from is not the one served here"
+        )));
+    }
+    let limit = clamp(tx, limit);
+    let budget = tx.rt.config.max_event_scan.max(1) as usize;
+    let (mut out, mut cursor, mut scanned) = (Vec::new(), after, 0usize);
+    while out.len() < limit && scanned < budget && cursor < head {
+        let want = (budget - scanned).min(limit);
+        let batch = tx.rt.store.read_events(&tx.ns, cursor, want)?;
+        let Some(last) = batch.last() else { break };
+        let last = last.sequence;
+        for e in batch.into_iter().filter(|e| e.sequence <= head) {
+            scanned += 1;
+            cursor = e.sequence;
+            if kinds.is_empty() || kinds.contains(&e.kind) {
+                out.push(e);
+                if out.len() == limit {
+                    break;
+                }
+            }
+        }
+        if last >= head {
+            break;
+        }
+    }
+    Ok(json!({
+        "events": out, "next": cursor, "head": head, "complete": cursor >= head,
+        "scanned": scanned,
+    }))
+}
+
+/// AEVC-QRY-0010 `ListEvidenceReferences`. Evidence binds to one pack (AEVC-EVD-0001), and
+/// verification and evaluation inputs must be recorded for that pack, so every typed citation
+/// by a result is in the subject pack's result index. Each candidate citation is confirmed from
+/// the immutable result object, never from text or a derived index.
+pub(crate) fn evidence_references(
+    tx: &Tx<'_>,
+    evidence: crate::protocol::Digest,
+    after: Option<u64>,
+    limit: Option<u32>,
+) -> Result<Value> {
+    use crate::protocol::{
+        EvaluationResult, Evidence, ObjectKind, PromotedPack, VerificationResult,
+    };
+    let (_, e): (_, Evidence) = tx.require_object(&evidence, ObjectKind::Evidence)?;
+    let p = pack(tx, e.pack)?;
+    let limit = clamp(tx, limit);
+    let rest: Vec<(ResultType, ResultRef)> = typed(results(tx, e.pack)?)
+        .into_iter()
+        .filter(|(_, r)| r.digest != evidence && after.is_none_or(|a| r.sequence > a))
+        .collect();
+    let page = &rest[..limit.min(rest.len())];
+    let mut references = vec![];
+    for (t, r) in page {
+        let o = tx
+            .load_object(&r.digest)?
+            .ok_or_else(|| err::integrity(format!("recorded result {} is missing", r.digest)))?;
+        let relation = match t {
+            ResultType::Verification => o
+                .body::<VerificationResult>()?
+                .evidence
+                .contains(&evidence)
+                .then_some("verification_input"),
+            ResultType::Evaluation => o
+                .body::<EvaluationResult>()?
+                .inputs
+                .contains(&evidence)
+                .then_some("evaluation_input"),
+            ResultType::Evidence => o
+                .body::<Evidence>()?
+                .sources
+                .contains(&NodeRef::Digest(evidence))
+                .then_some("evidence_source"),
+            ResultType::Decision => None,
+        };
+        if let Some(relation) = relation {
+            references.push(json!({
+                "relation": relation, "type": t, "digest": r.digest, "kind": r.kind,
+                "generation": r.generation, "candidate": r.candidate, "sequence": r.sequence,
+                "outcome": r.outcome,
+            }));
+        }
+    }
+    let next = (rest.len() > page.len())
+        .then(|| page.last().map(|(_, r)| r.sequence))
+        .flatten();
+    // The promoted pack lists the evidence it was accepted on; reported with the last page.
+    let mut promoted = None;
+    if next.is_none() {
+        if let Some(info) = &p.promotion {
+            let (_, pp): (_, PromotedPack) =
+                tx.require_object(&info.promoted_pack, ObjectKind::PromotedPack)?;
+            promoted = pp
+                .evidence
+                .contains(&evidence)
+                .then_some(info.promoted_pack);
+        }
+    }
+    Ok(json!({
+        "evidence": evidence,
+        "subject": {"pack": e.pack, "generation": e.generation, "candidate": e.candidate},
+        "scope": "subject_pack",
+        "references": references,
+        "promoted_pack": promoted,
+        "next": next,
+        "complete": next.is_none(),
+        "scanned": page.len(),
+        "source_seq": tx.head_seq(),
+    }))
+}

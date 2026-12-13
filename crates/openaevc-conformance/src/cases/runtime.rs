@@ -2171,6 +2171,252 @@ pub async fn list_change_packs(cx: &Ctx) -> CaseResult {
 
 /// AEVC-QRY-0001..0006: checkout-free inspection answers from protocol records, bounded and
 /// keyset-paged.
+/// AEVC-QRY-0007: operation status from the authoritative records; an unrecorded command is
+/// never reported as failed, and a completed execution matches `GetExecution`.
+pub async fn operation_status(cx: &Ctx) -> CaseResult {
+    let ns = cx.namespace().await?;
+    cx.setup_kv(&ns).await?;
+    let op =
+        |request: Option<RequestId>, execution: Option<ExecutionId>, invocation: Option<String>| {
+            Query::GetOperationStatus {
+                request,
+                caller: None,
+                execution,
+                invocation,
+            }
+        };
+    let r = ns
+        .root
+        .command(Command::CreateChangePack {
+            spec: PackSpec::default(),
+        })
+        .await
+        .c()?;
+    let s = ns
+        .root
+        .query(op(Some(r.request_id), None, None))
+        .await
+        .c()?;
+    ensure(
+        s["status"] == json!("COMPLETED")
+            && s["outcome_known"] == json!(true)
+            && s["receipt"] == json!(r.receipt)
+            && s["command"] == json!("CreateChangePack"),
+        format!("committed command: {s}"),
+    )?;
+    let s = ns.root.query(op(Some(fresh()), None, None)).await.c()?;
+    ensure(
+        s["status"] == json!("NOT_RECORDED") && s["outcome_known"] == json!(false),
+        format!("unrecorded command is not a failure: {s}"),
+    )?;
+    let pack: PackId = r
+        .result
+        .id
+        .as_deref()
+        .ok_or("pack id")?
+        .parse()
+        .map_err(|_| "id")?;
+    cx.run_effects(&ns.root, pack, vec![kv_set("op", "1")])
+        .await?;
+    let all = ns
+        .root
+        .query(Query::ListExecutions {
+            pack: Some(pack),
+            state: None,
+            work_unit: None,
+            after: None,
+            limit: None,
+        })
+        .await
+        .c()?;
+    let exe: ExecutionId =
+        serde_json::from_value(all[0]["id"].clone()).map_err(|e| e.to_string())?;
+    let s = ns.root.query(op(None, Some(exe), None)).await.c()?;
+    ensure(
+        s["status"] == json!("COMPLETED")
+            && s["execution"]["state"] == json!("SUCCEEDED")
+            && s["execution"]["effects"] == json!(1),
+        format!("completed execution: {s}"),
+    )?;
+    expect_code(
+        ns.root.query(op(None, Some(fresh()), None)).await,
+        ErrorCode::NotFound,
+    )?;
+    expect_code(
+        ns.root
+            .query(op(None, None, Some("inv_unknown".into())))
+            .await,
+        ErrorCode::NotFound,
+    )?;
+    expect_code(
+        ns.root.query(op(None, None, None)).await,
+        ErrorCode::InvalidArgument,
+    )?;
+    expect_code(
+        ns.root.query(op(Some(fresh()), Some(exe), None)).await,
+        ErrorCode::InvalidArgument,
+    )?;
+    Ok(())
+}
+
+/// AEVC-QRY-0008/0009: a bounded journal page walks the journal exactly once against
+/// `ListEvents`, says `complete` only at the head, refuses a cursor ahead of the head, and paged
+/// answers carry their watermark.
+pub async fn bounded_journal(cx: &Ctx) -> CaseResult {
+    let ns = cx.namespace().await?;
+    for _ in 0..3 {
+        ns.root.create_change_pack(PackSpec::default()).await.c()?;
+    }
+    let oracle = ns
+        .root
+        .query(Query::ListEvents {
+            after: 0,
+            limit: None,
+            kinds: vec![],
+        })
+        .await
+        .c()?;
+    let oracle: Vec<Value> = oracle
+        .as_array()
+        .ok_or("events")?
+        .iter()
+        .map(|e| e["sequence"].clone())
+        .collect();
+    let (mut seen, mut after, mut head) = (vec![], 0u64, 0u64);
+    for _ in 0..1000 {
+        let p = ns
+            .root
+            .query(Query::ListEventPage {
+                after,
+                limit: Some(2),
+                kinds: vec![],
+            })
+            .await
+            .c()?;
+        let events = p["events"].as_array().ok_or("events")?;
+        ensure(events.len() <= 2, "limit bounds the page")?;
+        seen.extend(events.iter().map(|e| e["sequence"].clone()));
+        after = p["next"].as_u64().ok_or("next")?;
+        head = p["head"].as_u64().ok_or("head")?;
+        if p["complete"] == json!(true) {
+            break;
+        }
+    }
+    // Events committed after the oracle read (none here) would only extend the page walk.
+    ensure(
+        seen.len() >= oracle.len() && seen[..oracle.len()] == oracle[..],
+        format!("each event once, in order: {seen:?} vs {oracle:?}"),
+    )?;
+    expect_code(
+        ns.root
+            .query(Query::ListEventPage {
+                after: head + 1_000_000,
+                limit: None,
+                kinds: vec![],
+            })
+            .await,
+        ErrorCode::InvalidArgument,
+    )?;
+    // EVT-0007: a 0.2 subscription resuming past the head is refused, at open or as the
+    // stream's first item.
+    let opened = ns
+        .root
+        .subscribe(EventFilter {
+            namespace: ns.id,
+            after: head + 1_000_000,
+            kinds: vec![],
+            subjects: vec![],
+        })
+        .await;
+    let refused = match opened {
+        Err(e) => Err(e),
+        Ok(mut stream) => {
+            match tokio::time::timeout(Duration::from_secs(20), stream.next()).await {
+                Ok(Some(item)) => item.map(|_| ()),
+                Ok(None) => return Err("subscription past the head ended without an error".into()),
+                Err(_) => return Err("subscription past the head was left waiting".into()),
+            }
+        }
+    };
+    expect_code(refused, ErrorCode::InvalidArgument)?;
+    let page = ns
+        .root
+        .query(Query::ListBaselines {
+            after: None,
+            limit: Some(1),
+        })
+        .await
+        .c()?;
+    ensure(
+        page["source_seq"].as_u64().is_some(),
+        format!("paged answers name the journal sequence they observed: {page}"),
+    )
+}
+
+/// AEVC-QRY-0010: typed citations of an evidence object within its subject pack.
+pub async fn evidence_references(cx: &Ctx) -> CaseResult {
+    let ns = cx.namespace().await?;
+    let p = ns.root.create_change_pack(PackSpec::default()).await.c()?;
+    let cand = ns.root.seal(p, 1).await.c()?;
+    let register = |n: u8, sources: Vec<NodeRef>| {
+        let root = &ns.root;
+        async move {
+            root.command(Command::RegisterEvidence {
+                pack: p,
+                generation: 1,
+                candidate: cand,
+                kind: "org.example.report".into(),
+                payload: Blob {
+                    media_type: "text/plain".into(),
+                    data: vec![n],
+                },
+                schema: None,
+                sources,
+                extension: None,
+                payload_ref: None,
+            })
+            .await
+            .c()?
+            .result
+            .digest
+            .ok_or_else(|| "evidence digest".to_string())
+        }
+    };
+    let cited = register(1, vec![]).await?;
+    let citing = register(2, vec![NodeRef::Digest(cited)]).await?;
+    register(3, vec![]).await?;
+    let r = ns
+        .root
+        .query(Query::ListEvidenceReferences {
+            evidence: cited,
+            after: None,
+            limit: None,
+        })
+        .await
+        .c()?;
+    ensure(
+        r["references"].as_array().map(Vec::len) == Some(1)
+            && r["references"][0]["relation"] == json!("evidence_source")
+            && r["references"][0]["digest"] == json!(citing)
+            && r["references"][0]["candidate"] == json!(cand)
+            && r["complete"] == json!(true)
+            && r["scope"] == json!("subject_pack")
+            && r["subject"]["pack"] == json!(p),
+        format!("one typed citation: {r}"),
+    )?;
+    expect_code(
+        ns.root
+            .query(Query::ListEvidenceReferences {
+                evidence: cand,
+                after: None,
+                limit: None,
+            })
+            .await,
+        ErrorCode::InvalidArgument,
+    )?;
+    Ok(())
+}
+
 pub async fn inspection(cx: &Ctx) -> CaseResult {
     let ns = cx.namespace().await?;
     let (p1, d1) = cx.promote_empty(&ns.root).await?;
