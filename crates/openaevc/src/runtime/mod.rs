@@ -262,6 +262,10 @@ impl Runtime {
             "evaluate",
             "compose",
         ];
+        if config.max_page == 0 {
+            // `limit` is clamped to `1..=max_page`; zero would leave no valid page size.
+            return Err(err::invalid("max_page must be at least 1"));
+        }
         if let Some(op) = config
             .confinement_required
             .iter()

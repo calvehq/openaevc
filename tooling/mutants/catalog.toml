@@ -1332,3 +1332,53 @@ replace = "            | (Quarantined, Open | Sealed | Qualified)"
 [[mutant.checks]]
 kind = "conformance"
 case = "lifecycle.quarantined_abandon"
+
+# --- Result paging (D12, ADR 0042 owner conditions, 2026-12-13) ---------------------------------
+
+[[mutant]]
+id = "mutant.result_page_splits_group"
+title = "a result page ends inside a group of results that share a sequence"
+plan = "ADR 0042 condition: no result skipped across pages (D12)"
+requirements = ["AEVC-QRY-0001", "AEVC-QRY-0010"]
+invariants = []
+threats = []
+file = "crates/openaevc/src/runtime/inspect.rs"
+find = "    if end > 0 && end < rest.len() && seq(&rest[end - 1]) == seq(&rest[end]) {"
+replace = "    if false && end > 0 && end < rest.len() && seq(&rest[end - 1]) == seq(&rest[end]) {"
+[[mutant.checks]]
+kind = "testkit"
+test = "result_paging"
+name = "a_maximal_transaction_group_pages_without_loss_or_repeat"
+[[mutant.checks]]
+kind = "lib"
+name = "runtime::inspect::tests::a_page_never_splits_results_of_one_sequence"
+
+[[mutant]]
+id = "mutant.result_page_exceeds_max_page"
+title = "a same-sequence group is carried past the configured page maximum"
+plan = "ADR 0042 condition: no page exceeds a hard configured work budget"
+requirements = ["AEVC-QRY-0001", "AEVC-QRY-0010", "AEVC-QRY-0009"]
+invariants = []
+threats = ["T-15"]
+file = "crates/openaevc/src/runtime/inspect.rs"
+find = "    if end > cap {"
+replace = "    if false && end > cap {"
+[[mutant.checks]]
+kind = "testkit"
+test = "result_paging"
+name = "a_group_larger_than_the_page_maximum_is_refused_not_split_or_carried"
+
+[[mutant]]
+id = "mutant.zero_max_page_opens"
+title = "a runtime opens with no valid page size"
+plan = "ADR 0042 condition: page bounds are well-formed"
+requirements = ["AEVC-QRY-0001"]
+invariants = []
+threats = ["T-15"]
+file = "crates/openaevc/src/runtime/mod.rs"
+find = "        if config.max_page == 0 {"
+replace = "        if false && config.max_page == 0 {"
+[[mutant.checks]]
+kind = "testkit"
+test = "result_paging"
+name = "a_zero_page_maximum_is_refused_at_open"

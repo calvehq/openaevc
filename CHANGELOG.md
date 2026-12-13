@@ -87,6 +87,8 @@ Work toward protocol 0.2.0. Data root schema stays 1 (no DDL change).
   handshake case prints them on failure.
 
 ### Fixed
+- `max_page = 0` is refused when the runtime opens. It used to answer every bounded listing with
+  an empty page.
 - Qualification and promotion now re-read every evidence object they count, and its payload, so
   corrupted evidence blocks readiness (`STORAGE_INTEGRITY_ERROR`) instead of being counted from
   its index record (MA-16, gap ledger DEV-06).

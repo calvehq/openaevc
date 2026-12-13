@@ -12,7 +12,8 @@
 //! `fact-forger-nested` (the same, registered as `org.openaevc.conformance.fact-forger.nested`),
 //! `reserved-name` (claims the runtime-reserved ID `aevc.conformance.reserved-name`),
 //! `slow-handshake` (takes 2 s to answer the handshake), `evidence-echo` (a verifier reporting each
-//! evidence input's media type and length as findings).
+//! evidence input's media type and length as findings), `evidence-flood` (a verifier attaching
+//! config `count` evidence objects, default 16, the host's per-invocation maximum).
 //!
 //! Contract-0.2 and runner modes (D4): `transcript` (an effect kind whose `apply_effect` reads
 //! its target, the clock and 16 random bytes), `transcript-greedy` (asks for 5 KiB of entropy),
@@ -573,6 +574,30 @@ impl Extension for Fixture {
                     status: VerificationStatus::Pass,
                     findings: vec![],
                     facts: facts("facts"),
+                    remediation_subject_digest: None,
+                })
+                .map_err(|e| WireError::new("encode", e.to_string()))
+            }
+            "evidence-flood" => {
+                // One invocation, many results under one journal sequence (result paging, D12).
+                let count = match op {
+                    Operation::Verify { config, .. } => config
+                        .as_ref()
+                        .and_then(|c| c["count"].as_u64())
+                        .unwrap_or(16),
+                    _ => return Err(WireError::new("unsupported", op.name())),
+                };
+                for i in 0..count {
+                    host.call(HostCall::EvidenceAttach {
+                        kind: "fixture.evidence-flood.item".into(),
+                        media_type: "application/octet-stream".into(),
+                        data: i.to_be_bytes().to_vec(),
+                    })?;
+                }
+                serde_json::to_value(VerifyOutput {
+                    status: VerificationStatus::Pass,
+                    findings: vec![],
+                    facts: Default::default(),
                     remediation_subject_digest: None,
                 })
                 .map_err(|e| WireError::new("encode", e.to_string()))

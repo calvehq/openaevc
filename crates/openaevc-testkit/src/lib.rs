@@ -397,6 +397,7 @@ pub const FIXTURE_MODES: &[&str] = &[
     "bad-hello",
     "reserved-fact-id",
     "evidence-echo",
+    "evidence-flood",
     "incompatible",
     "crash",
     "partial",

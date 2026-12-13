@@ -25,6 +25,8 @@ Immutable objects are never reinterpreted: an incompatible object change introdu
 - **Extensions.** Contract-0.1 extensions that emit facts outside their extension ID, or under a
   runtime prefix, now fail with `EXTENSION_FAILED`. Stored results with inadmissible facts block
   qualification (`EVIDENCE_INVALID`) until re-verified.
+- **Configuration.** `max_page = 0` is refused when the runtime opens. A v0.1 runtime accepted it
+  and answered every bounded listing with an empty page.
 - **Grants.** Grants carrying `aevc.packs` are rejected by v0.1 runtimes (fail closed).
 - **Errors.** `outcome_unknown` is a new optional error field; v0.1 Rust clients reject unknown
   error fields when decoding.

@@ -45,6 +45,28 @@ fn seq_page<T>(rest: &[T], limit: usize, seq: impl Fn(&T) -> u64) -> (usize, Opt
     (end, (end < rest.len()).then(|| seq(&rest[end - 1])))
 }
 
+/// `seq_page` within the configured page maximum, the hard bound on what one page reads: a
+/// same-sequence group larger than `max_page` is refused whole, never split or carried past it.
+fn result_page(
+    tx: &Tx<'_>,
+    rest: &[(ResultType, ResultRef)],
+    limit: usize,
+) -> Result<(usize, Option<u64>)> {
+    let (end, next) = seq_page(rest, limit, |(_, r)| r.sequence);
+    let cap = tx.rt.config.max_page as usize;
+    if end > cap {
+        let mut e = crate::protocol::ProtocolError::new(
+            crate::protocol::ErrorCode::ResourceLimit,
+            format!(
+                "{end} results recorded by one transaction exceed the {cap}-result page maximum"
+            ),
+        );
+        e.retryable = false;
+        return Err(e);
+    }
+    Ok((end, next))
+}
+
 /// Every recorded result of a pack, typed, in creation order.
 fn typed(r: PackResults) -> Vec<(ResultType, ResultRef)> {
     let mut all: Vec<(ResultType, ResultRef)> = r
@@ -86,7 +108,7 @@ pub(crate) fn list_results(
                 && after.is_none_or(|a| r.sequence > a)
         })
         .collect();
-    let (end, next) = seq_page(&rest, limit, |(_, r)| r.sequence);
+    let (end, next) = result_page(tx, &rest, limit)?;
     let page = &rest[..end];
     let items: Vec<Value> = page
         .iter()
@@ -399,7 +421,7 @@ pub(crate) fn evidence_references(
         .into_iter()
         .filter(|(_, r)| r.digest != evidence && after.is_none_or(|a| r.sequence > a))
         .collect();
-    let (end, next) = seq_page(&rest, limit, |(_, r)| r.sequence);
+    let (end, next) = result_page(tx, &rest, limit)?;
     let page = &rest[..end];
     let mut references = vec![];
     for (t, r) in page {
