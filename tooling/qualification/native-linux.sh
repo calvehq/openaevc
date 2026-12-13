@@ -13,8 +13,8 @@
 #   workspace   cargo test --workspace --all-features --no-fail-fast
 #   conf-local  FULL conformance in-process
 #   conf-remote FULL conformance against the daemon, with crash/restart
-#   frozen-v01  MA-28 frozen v0.1.0 SDKs and conformance suite, Scenario T (needs tag v0.1.0
-#               and bubblewrap)
+#   frozen-v01  MA-28 frozen v0.1.0 SDKs, frozen v0.1.0 and v0.1.2 conformance suites, Scenario T
+#               for the v0.1.0, v0.1.1 and v0.1.2 daemons (needs those three tags and bubblewrap)
 #   k-24        Scenario K, 24 MiB (remote, peak RSS growth bound 160 MiB)
 #   k-300       Scenario K, 300 MiB profile (remote, then in-process SQLite)
 #   crash       the daemon crash-boundary tests (feature fault-injection)

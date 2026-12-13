@@ -1,7 +1,9 @@
 # 0043. External resources and replaceable adapters (PADR-11)
 
-- Status: proposed (as-built record, 2026-12-13). Owner decision 2026-12-12: Git stays
-  Calve-owned; this repository provides a consumer-contract fixture, not a Git adapter.
+- Status: **accepted** (owner decision 2026-12-13). Earlier decision (2026-12-12): Git stays
+  Calve-owned; this repository provides a consumer-contract fixture, not a Git adapter. The
+  acceptance covers the domain-neutral capability contract and that fixture. Integration of the
+  real consumer is still pending outside this repository.
 - Date: 2026-12-12
 
 ## Context

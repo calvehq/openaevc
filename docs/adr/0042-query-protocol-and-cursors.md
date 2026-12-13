@@ -1,6 +1,7 @@
 # 0042. Checkout-free query protocol and cursors (PADR-10)
 
-- Status: proposed (as-built record, 2026-12-12; awaiting owner acceptance)
+- Status: **conditionally approved** (owner decision 2026-12-13). Final acceptance follows the
+  owner's review of the evidence for conditions C1–C3 below.
 - Date: 2026-12-12
 
 ## Context
@@ -43,6 +44,39 @@ behaviour for event feeds. This ADR records what v0.2 implements and what is sti
   records and confirmed from immutable objects. There is no derived index to trust or repair.
   The scope (`subject_pack`) is stated in every answer; cross-pack `sources` citations are not
   inventoried.
+
+## Owner conditions (2026-12-13) and how they are met
+
+- **C1. Event cursors do not expire.** They are kept non-expiring (see "Not changed").
+- **C2. Transaction-group paging (D12) stays within the hard limits.** Results recorded by one
+  transaction share their `sequence`, the paging key, so a page never ends inside such a group
+  (AEVC-QRY-0001/0010). The limits:
+  - Response bytes (AEVC-QRY-0009): every query answer passes the one budget check at the query
+    exit, so a page carrying a group is answered whole or refused `RESOURCE_LIMIT`, never cut.
+  - Work: a page never reads more than `max_page` results. A group larger than that is refused
+    with `RESOURCE_LIMIT` (not retryable), not split or carried past it. `max_page` must be at
+    least 1, checked when the runtime opens.
+  - Memory: unchanged. The pack's result index is read whole, as it was before D12.
+
+  In the reference host a group is at most 17 results: the 16 evidence objects one invocation may
+  attach, plus its result. Every other command records one result. So with the default
+  `max_page` (1000) the refusal is unreachable, and with a `limit` below 17 a page may carry up to
+  17 results. A composite cursor was considered and not adopted. It would change the query
+  shape, and the group size is already bounded. The refusal is the explicit bounded failure for
+  configurations below that bound.
+- **C3. Adversarial tests.** `result_paging.rs` covers:
+  - a maximal 17-result group, walked with every limit from 1 to 20, against the unpaged answer,
+    for both queries and a typed filter: nothing skipped, nothing repeated, the same order on
+    every walk;
+  - the attachment cap: a 17th attachment fails the invocation and records nothing;
+  - a group above a small `max_page`: refused, and no answered page exceeds it;
+  - a group page over the response budget: refused whole;
+  - authorization of a cursor inside the pack;
+  - `max_page = 0` refused when the runtime opens.
+
+  Each new guard has a catalog mutant (`mutant.result_page_*`, `mutant.zero_max_page_opens`).
+  A unit test checks the paging function, and the evidence-reference oracle test runs on a
+  fixture that always has a shared-sequence group.
 
 ## Not changed
 

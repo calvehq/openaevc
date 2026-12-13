@@ -1058,3 +1058,94 @@ fn remediation_status_requires_the_echoed_runtime_subject() {
     h.seal(&root, ns, pack);
     assert_eq!(status(&h), None);
 }
+
+/// ADR 0041 (owner decision 2026-12-13): an absent or INDETERMINATE verification records no
+/// status fact. A positive rule (`eq PASS`) is then unsatisfied and the decision is `DENY` with
+/// the rule recorded, while `ne FAIL` holds: `ne FAIL` is not proof of PASS (v0.1 semantics,
+/// kept). Only a genuine PASS satisfies the positive rule.
+#[test]
+fn absent_and_indeterminate_verification_satisfy_ne_fail_but_never_eq_pass() {
+    let ext = Extensions::install();
+    let dir = tempfile::tempdir().unwrap();
+    let (h, _store) = Harness::sqlite_with_store(dir.path(), Some(&ext));
+    let root = Identity::generate();
+    let ns = h.create_namespace(&root);
+    register(
+        &h,
+        &root,
+        ns,
+        &ext,
+        "conformance-fixture-marker",
+        false,
+        true,
+    )
+    .unwrap();
+    const FACT: &str = "verification.fixture.marker.check.status";
+    let gate: PolicyDocument = serde_json::from_value(json!({
+        "name": "org.example.acceptance",
+        "rules": [
+            {"id": "passed", "expr": {"eq": {"fact": FACT, "value": "PASS"}}},
+            {"id": "not-failed", "expr": {"ne": {"fact": FACT, "value": "FAIL"}}}
+        ]
+    }))
+    .unwrap();
+    h.client(&root, ns)
+        .cmd(Command::RegisterPolicy {
+            document: gate,
+            mandatory: true,
+        })
+        .unwrap();
+    let pack = sealed(&h, &root, ns);
+    let decide = || -> PolicyDecision {
+        let d = h.qualify(&root, ns, pack).result.digest.unwrap();
+        serde_json::from_value(
+            h.client(&root, ns)
+                .query(Query::GetPolicyDecision { digest: d })
+                .unwrap()["envelope"]["body"]
+                .clone(),
+        )
+        .unwrap()
+    };
+    let rule = |d: &PolicyDecision, id: &str| d.rules.iter().find(|r| r.rule == id).unwrap().passed;
+    let marker = dir.path().join("side-effect");
+
+    // Absent: the verifier never ran.
+    let d = decide();
+    assert!(!d.facts.contains_key(FACT));
+    assert_eq!(d.outcome, DecisionOutcome::Deny);
+    assert!(
+        !rule(&d, "passed"),
+        "an absent fact never satisfies eq PASS"
+    );
+    assert!(rule(&d, "not-failed"), "ne FAIL holds on an absent fact");
+
+    // INDETERMINATE: the external invocation's outcome is unknown; no result, no fact.
+    let crash = json!({"marker": marker.to_str().unwrap(), "crash": true});
+    let e = verify(&h, &root, ns, pack, "fixture.marker.check", crash, None).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ExtensionFailed);
+    assert!(h
+        .events(&root, ns)
+        .iter()
+        .any(|e| e["kind"] == "extension.invocation_indeterminate"));
+    let d = decide();
+    assert!(!d.facts.contains_key(FACT));
+    assert_eq!(d.outcome, DecisionOutcome::Deny);
+    assert!(!rule(&d, "passed"));
+    assert!(rule(&d, "not-failed"), "ne FAIL is not proof of PASS");
+
+    // A genuine PASS satisfies both rules.
+    let id = h
+        .events(&root, ns)
+        .iter()
+        .find(|e| e["kind"] == "extension.invocation_indeterminate")
+        .unwrap()["body"]["invocation"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let ok = json!({"marker": marker.to_str().unwrap()});
+    verify(&h, &root, ns, pack, "fixture.marker.check", ok, Some(id)).unwrap();
+    let d = decide();
+    assert_eq!(d.facts.get(FACT), Some(&FactValue::Text("PASS".into())));
+    assert_eq!(d.outcome, DecisionOutcome::Allow);
+    assert!(rule(&d, "passed") && rule(&d, "not-failed"));
+}

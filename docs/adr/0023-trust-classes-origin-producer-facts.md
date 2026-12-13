@@ -1,10 +1,22 @@
 # 0023. Trust classes, runtime-derived evidence origin, no elevation, producer facts (PADR-23)
 
-- Status: **proposed.** The owner approved the direction (2026-11-28) and its six principles
-  (2026-12-12): external claims cannot impersonate host-run verification; imports stay inert;
-  origin is host-assigned; provenance, registration identity and producer facts are protected;
-  untrusted evidence cannot satisfy a host-verification requirement; no external claim qualifies
-  or promotes on its own. Implemented (M4). Formal acceptance is the owner's decision.
+- Status: **accepted** (owner decision 2026-12-13), subject to the amendments of the
+  2026-12-12 review, now applied:
+  - A1: this status line;
+  - A2: the executable test mapping in "Tests";
+  - A3: `evidence.<k>.count` counts every class (decision 1);
+  - A4: the answer on results' origin (first question below).
+
+  The direction and its six principles were approved earlier (2026-11-28, 2026-12-12):
+  - external claims cannot impersonate host-run verification;
+  - imports stay inert;
+  - origin is host-assigned;
+  - provenance, registration identity and producer facts are protected;
+  - untrusted evidence cannot satisfy a host-verification requirement;
+  - no external claim qualifies or promotes on its own.
+
+  Fail-closed trust classes, host-assigned origin and producer ownership are part of the
+  accepted decision. Implemented (M4).
 - Plan: §7.2.1 (O3/O7/O9; C4, C8, C21), milestones M1 → M4
 
 ## Context
@@ -14,7 +26,7 @@ and records a principal registers (`RegisterEvidence`, observations). v0.1 disti
 implicitly (object kind, `producer`, `sources`); a payload label such as `extension` is an
 unverified claim, and policy cannot require evidence from a specific principal.
 
-## Proposed decision
+## Decision
 
 1. **Five trust classes, derived only from authenticated records or recorded host actions;
    nothing declares its own class.** 1 runtime fact (state, counts, `policy_decision`,
@@ -59,10 +71,13 @@ unverified claim, and policy cannot require evidence from a specific principal.
 | no clock | conformance `policy.no_clock` |
 | stale evidence | conformance `promotion.stale_evidence_reverified` |
 
-## Open questions for the owner
+## Questions recorded with the implementation
 
-- `origin` on `verification_result`/`evaluation_result`: *implemented (pending this review)* as
-  not recorded; the object kind makes them class 2, and they carry invocation provenance.
+The acceptance covers the first answer (amendment A4). The others record what is implemented and
+were not decided separately by the owner.
+
+- `origin` on `verification_result`/`evaluation_result` (A4): not recorded. The object kind
+  makes them class 2, and they carry invocation provenance (`RunProvenance.invocation`).
 - `policy.no_clock` rule. *Implemented (pending this review):* every `aevc.` fact is reserved and
   v0.2 defines none, so a policy referencing any `aevc.` fact is refused (AEVC-POL-0010). An earlier
   draft rejected fact names ending in `time`/`now`/`timestamp`/`expires_at`/`issued_at`; that was
@@ -77,5 +92,5 @@ unverified claim, and policy cannot require evidence from a specific principal.
 
 Implemented on `feat/v0.2.0` as described, spec AEVC-EVD-0003/0004, AEVC-VRF-0006,
 AEVC-POL-0010; conformance `evidence.origin`, `verification.reregistered_manifest`,
-`policy.no_clock`, `promotion.stale_evidence_reverified`; testkit `trust_v02.rs`. This ADR
-remains **proposed** until the owner approves it; the implementation follows the draft.
+`policy.no_clock`, `promotion.stale_evidence_reverified`; testkit `trust_v02.rs`. The
+implementation follows the accepted text.

@@ -1,6 +1,6 @@
 # 0041. Acceptance decision and receipt (PADR-05)
 
-- Status: proposed (as-built record, 2026-12-12; awaiting owner acceptance)
+- Status: **accepted** (owner decision 2026-12-13): Option A, absent-fact semantics kept
 - Date: 2026-12-12
 
 ## Context
@@ -41,14 +41,30 @@ The signed command receipt of the promotion is the transition receipt.
   contributes no fact. An absent fact makes every comparison false except `ne`, and `not`
   inverts (v0.1 semantics). So a positive rule (`eq PASS`, `exists`) is unsatisfied and the
   decision is `DENY` with the rule recorded, but a negative rule such as `ne FAIL` is satisfied.
-  Policies that require a verifier to have run use positive rules.
+  Policies that require a verifier to have run use positive rules. **`ne FAIL` is not proof of
+  PASS**: it also holds when the verifier never ran or its outcome is unknown.
 
-## Owner decisions open
+## Owner decisions (2026-12-13)
 
-1. Keep the three-object chain (as built), add a signed `AcceptanceReceiptV2` object, or add a
-   derived, non-authoritative acceptance view query.
-2. Absent-fact semantics: keep the v0.1 meaning and document "use positive rules", or record an
-   `INDETERMINATE` status fact so that `ne FAIL` no longer passes (a protocol-visible change).
+1. **Option A.** Acceptance is the existing chain: policy decision, promotion record, promoted
+   pack, and the promotion command receipt. No additional authoritative acceptance object is
+   introduced. The rejected alternatives were a signed `AcceptanceReceiptV2` (a second record
+   that must agree with the chain) and a derived acceptance-view query.
+2. **Absent-fact semantics are kept** (the historical v0.1 meaning). No `INDETERMINATE` status
+   fact is recorded. Policy guidance: require `eq PASS` (or `verifier: {kind, status: PASS}`)
+   when a verifier must have run.
+
+## Tests
+
+- Positive PASS, absent and indeterminate verification:
+  `contract_02::absent_and_indeterminate_verification_satisfy_ne_fail_but_never_eq_pass`.
+  A verifier that never ran and an INDETERMINATE external invocation both leave the status fact
+  absent: `eq PASS` fails (`DENY`, rule recorded) and `ne FAIL` holds. A genuine PASS satisfies
+  both.
+- Operator semantics: `policy::tests` (`ne` is exactly `not eq`).
+- A `DENY` decision is never promoted; re-decision at promotion; superseded decisions are not
+  edited; offline validation of the `promoted_pack` closure (AEVC-PRO-0004): promotion and
+  Scenario I suites.
 
 ## Consequences
 
