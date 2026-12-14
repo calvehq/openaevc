@@ -22,8 +22,10 @@ on:
         required: true
 permissions:
   contents: read
+# A new head supersedes a running qualification and cancels it. Adding any other label starts a
+# no-op run, which gets a group of its own so that it never cancels a running qualification.
 concurrency:
-  group: mutants-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.event.action == 'labeled' && github.event.label.name != 'mutation-qualification' && format('mutants-noop-{0}', github.run_id) || format('mutants-{0}', github.event.pull_request.number || github.ref) }}
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
