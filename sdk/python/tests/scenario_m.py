@@ -35,10 +35,12 @@ out["grant_digest"] = digest_of(fixed)
 
 # 2. Chunked upload of the shared deterministic content (same manifest in every SDK).
 blob = bytes((i * 7 + 3) % 256 for i in range(2 * 65536 + 5))
-with tempfile.NamedTemporaryFile() as f:
-    f.write(blob)
-    f.flush()
-    out["manifest"] = chunked.upload_file(root, f.name, chunk_size=65536)
+# A closed file in a temporary directory: Windows cannot reopen an open NamedTemporaryFile.
+with tempfile.TemporaryDirectory() as d:
+    path = os.path.join(d, "blob")
+    with open(path, "wb") as f:
+        f.write(blob)
+    out["manifest"] = chunked.upload_file(root, path, chunk_size=65536)
 
 # 3. Scenario A's flow with a worker constrained to its own pack.
 states = []

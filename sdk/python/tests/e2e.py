@@ -54,10 +54,12 @@ assert len(jp["events"]) <= 5 and "complete" in jp and jp["head"] >= jp["next"],
 import io, tempfile
 from openaevc import chunked
 blob = bytes((i * 7 + 3) % 256 for i in range(2 * 65536 + 5))
-with tempfile.NamedTemporaryFile() as f:
-    f.write(blob)
-    f.flush()
-    manifest = chunked.upload_file(c, f.name, chunk_size=65536)
+# A closed file in a temporary directory: Windows cannot reopen an open NamedTemporaryFile.
+with tempfile.TemporaryDirectory() as d:
+    path = os.path.join(d, "blob")
+    with open(path, "wb") as f:
+        f.write(blob)
+    manifest = chunked.upload_file(c, path, chunk_size=65536)
 out = io.BytesIO()
 chunked.download(c, manifest, out)
 assert out.getvalue() == blob

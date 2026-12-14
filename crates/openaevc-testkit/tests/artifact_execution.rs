@@ -47,8 +47,8 @@ fn a_replaced_or_rewritten_artifact_is_refused_before_anything_runs() {
     // A directory of its own: this test rewrites the binary, never the shared build output.
     let dir = tempfile::tempdir().unwrap();
     let program = dir.path().join(exe(WELL));
-    std::fs::copy(ext.path(&exe(WELL)), &program).unwrap();
-    std::fs::copy(ext.path(&exe(NULL)), dir.path().join("other")).unwrap();
+    std::fs::copy(ext.path(WELL), &program).unwrap();
+    std::fs::copy(ext.path(NULL), dir.path().join("other")).unwrap();
     std::fs::copy(&program, dir.path().join("original")).unwrap();
     let d = dir.path().to_path_buf();
     let h = Harness::with_config(move |c| c.extension_dirs = vec![d]);
@@ -96,8 +96,8 @@ fn a_concurrent_swap_never_runs_bytes_other_than_the_verified_ones() {
     let ext = Extensions::install();
     let dir = tempfile::tempdir().unwrap();
     let (good, bad) = (dir.path().join("good"), dir.path().join("bad"));
-    std::fs::copy(ext.path(&exe(KV)), &good).unwrap();
-    std::fs::copy(ext.path(&exe(NULL)), &bad).unwrap();
+    std::fs::copy(ext.path(KV), &good).unwrap();
+    std::fs::copy(ext.path(NULL), &bad).unwrap();
     let program = dir.path().join(exe(KV));
     swap_in(&good, &program);
     let ep = pinned(program.clone());
@@ -143,7 +143,7 @@ fn a_concurrent_swap_never_runs_bytes_other_than_the_verified_ones() {
 #[test]
 fn startup_and_the_protocol_exchange_have_separate_budgets() {
     let ext = Extensions::install();
-    let ep = |mode: &str| pinned(ext.path(&exe(&format!("conformance-fixture-{mode}"))));
+    let ep = |mode: &str| pinned(ext.path(&format!("conformance-fixture-{mode}")));
     let limits = |startup_ms, deadline_ms| HostLimits {
         startup: Duration::from_millis(startup_ms),
         deadline: Duration::from_millis(deadline_ms),
@@ -183,7 +183,7 @@ fn startup_and_the_protocol_exchange_have_separate_budgets() {
 fn the_extension_reports_the_host_verified_digest() {
     let ext = Extensions::install();
     for name in [KV, NULL, WELL] {
-        let ep = pinned(ext.path(&exe(name)));
+        let ep = pinned(ext.path(name));
         let (m, _) = host::handshake(&ep, &HostLimits::default()).unwrap();
         assert_eq!(Some(m.artifact_digest), ep.pinned, "{name}");
     }
@@ -240,7 +240,7 @@ fn a_refused_preflight_is_never_an_external_invocation() {
     let kv = ext.path(KV);
     let saved = ext.dir.path().join("kv-saved");
     std::fs::hard_link(&kv, &saved).unwrap();
-    swap_in(&ext.path(&exe(NULL)), &kv);
+    swap_in(&ext.path(NULL), &kv);
     let e = h
         .verify(&root, ns, pack, "kv.expect", check.clone())
         .unwrap_err();
@@ -277,7 +277,7 @@ fn a_refused_preflight_is_never_an_external_invocation() {
 fn simultaneous_registrations_are_bounded_and_write_one_copy() {
     use openaevc::extension::artifact::{ExecCache, VerifyLimits};
     let ext = Extensions::install();
-    let program = ext.path(&exe(KV));
+    let program = ext.path(KV);
     let cache = Arc::new(ExecCache::with_limits(VerifyLimits {
         concurrency: 1,
         queue: 2,
@@ -318,7 +318,7 @@ fn a_fifo_in_the_artifacts_place_is_refused_without_blocking() {
     let ext = Extensions::install();
     let dir = tempfile::tempdir().unwrap();
     let program = dir.path().join(exe(WELL));
-    std::fs::copy(ext.path(&exe(WELL)), &program).unwrap();
+    std::fs::copy(ext.path(WELL), &program).unwrap();
     let ep = pinned(program.clone());
     host::handshake(&ep, &HostLimits::default()).unwrap();
     std::fs::remove_file(&program).unwrap();

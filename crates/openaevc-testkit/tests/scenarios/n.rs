@@ -46,8 +46,8 @@ fn files(dir: &Path) -> BTreeMap<PathBuf, u64> {
 /// A data-root file the runtime owns: the database (and its journal files), a lock file, or a
 /// content-addressed object `objects/sha256/<xx>/<hex>` whose bytes hash to `<hex>`.
 fn runtime_owned(root: &Path, rel: &Path) -> Result<(), String> {
-    let s = rel.to_string_lossy();
-    if s.starts_with("runtime.sqlite3") || s.starts_with("locks/") {
+    // Component-wise, so it holds for `\` separators too.
+    if rel.to_string_lossy().starts_with("runtime.sqlite3") || rel.starts_with("locks") {
         return Ok(());
     }
     let parts: Vec<String> = rel
@@ -61,9 +61,12 @@ fn runtime_owned(root: &Path, rel: &Path) -> Result<(), String> {
         if hex.starts_with(*shard) && digest.ends_with(*hex) {
             return Ok(());
         }
-        return Err(format!("{s}: bytes do not hash to the name ({digest})"));
+        return Err(format!(
+            "{}: bytes do not hash to the name ({digest})",
+            rel.display()
+        ));
     }
-    Err(format!("{s}: not a runtime file"))
+    Err(format!("{}: not a runtime file", rel.display()))
 }
 
 /// The child half of `runs_without_git_on_path_or_a_checkout`; a no-op unless started by it.
@@ -149,7 +152,10 @@ fn runs_without_git_on_path_or_a_checkout() {
         .current_dir(work.path())
         .env_clear()
         .env("PATH", &bin)
+        // TMPDIR on Unix, TMP/TEMP on Windows.
         .env("TMPDIR", &tmp)
+        .env("TMP", &tmp)
+        .env("TEMP", &tmp)
         .env(CHILD_ENV, ext.dir.path())
         .output()
         .unwrap();

@@ -80,15 +80,23 @@ class Client:
         return self.rt.get_object(d)
 
 
+def _written(d, data):
+    """A closed file in `d` holding `data` (Windows cannot reopen an open NamedTemporaryFile)."""
+    import os
+    path = os.path.join(d, "blob")
+    with open(path, "wb") as f:
+        f.write(data)
+    return path
+
+
 class RoundTrip(unittest.TestCase):
     def test_upload_then_download_streams_and_verifies(self):
         import tempfile
         data = golden_content(3 * 65536 + 11)
-        with tempfile.NamedTemporaryFile() as f:
-            f.write(data)
-            f.flush()
+        with tempfile.TemporaryDirectory() as d:
+            path = _written(d, data)
             c = Client(FakeRuntime())
-            m = chunked.upload_file(c, f.name, chunk_size=65536)
+            m = chunked.upload_file(c, path, chunk_size=65536)
         out = io.BytesIO()
         self.assertEqual(chunked.download(c, m, out), sha256(data))
         self.assertEqual(out.getvalue(), data)
@@ -96,12 +104,11 @@ class RoundTrip(unittest.TestCase):
     def test_a_corrupted_chunk_is_refused(self):
         import tempfile
         data = golden_content(2 * 65536)
-        with tempfile.NamedTemporaryFile() as f:
-            f.write(data)
-            f.flush()
+        with tempfile.TemporaryDirectory() as d:
+            path = _written(d, data)
             rt = FakeRuntime()
             c = Client(rt)
-            m = chunked.upload_file(c, f.name, chunk_size=65536)
+            m = chunked.upload_file(c, path, chunk_size=65536)
         first = rt.manifest(m)["chunks"][0]
         env = decode(rt.objects[first])
         env["body"]["data"] = b64url(b"x" * 65536)
@@ -115,11 +122,10 @@ class BadIndex(unittest.TestCase):
         import tempfile
         rt = FakeRuntime()
         rt.query = lambda body: {"missing": [99], "next": None}
-        with tempfile.NamedTemporaryFile() as f:
-            f.write(golden_content(65536))
-            f.flush()
+        with tempfile.TemporaryDirectory() as d:
+            path = _written(d, golden_content(65536))
             with self.assertRaises(ValueError):
-                chunked.upload_file(Client(rt), f.name, chunk_size=65536)
+                chunked.upload_file(Client(rt), path, chunk_size=65536)
 
 
 if __name__ == "__main__":
