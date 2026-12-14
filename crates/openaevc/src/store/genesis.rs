@@ -4,7 +4,7 @@
 //! `state.genesis.end`, all bound to the content-derived snapshot commitment of AEVC-REC-0005.
 //!
 //! Genesis makes later tampering detectable. It does not authenticate v0.1 aggregate history.
-//! The same reader ([`replay`]) serves startup verification and crash resumption.
+//! The same reader (`replay`) serves startup verification and crash resumption.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
