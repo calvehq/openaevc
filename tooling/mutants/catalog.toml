@@ -1,0 +1,1384 @@
+# §16.4 mutation-sensitivity catalog (M11 step 7c). One exact change to production source per
+# mutant; `checks` run in order until one kills it (tooling/mutants/run.py). `plan` quotes the
+# §16.4 (or step-7a/ADR) item the mutant realizes. Check kinds:
+#   conformance: the in-process FULL suite filtered to `case` (protocol surface); killed when the
+#                summary reports `FAIL <case>` (or one of `kill_cases`).
+#   testkit:     one test of crates/openaevc-testkit/tests/<test>.rs, run --exact.
+#   lib:         one unit test of the openaevc crate (not protocol surface; recorded as such).
+
+# --- §16.4 general list -----------------------------------------------------------------------
+
+[[mutant]]
+id = "mutant.stale_baseline_accepted"
+title = "promotion ignores a Baseline context changed since qualification"
+plan = "falsely accept stale Baselines"
+requirements = ["AEVC-VRF-0007", "AEVC-PRO-0001"]
+invariants = ["INV-013"]
+threats = ["T-13"]
+file = "crates/openaevc/src/runtime/handlers/promotion.rs"
+find = "    if qualified.baseline_context != s.baseline_context {"
+replace = "    if false && qualified.baseline_context != s.baseline_context {"
+equivalent = """Equivalent at the protocol surface (run 1: SURVIVED). A pack's `baseline_context` is written only by CreateChangePack/CreateRevisionPack (generation 1, before any qualification exists) and by ReopenChangePack, which in the same commit clears `qualification` and increments the generation (packs.rs `reopen`: `p.qualification = None; save(tx, &mut p, true)`). Promotion requires the qualification's generation and candidate to equal the sealed ones and the requested generation (STALE_GENERATION / NOT_QUALIFIED otherwise), so whenever this comparison is reached the decision's context was recorded from the pack's current context: the two are always equal, and removing the comparison changes no outcome. Not counted as a security result; the reachable stale-Baseline protection is `mutant.stale_baseline_unverified_at_promotion`."""
+[[mutant.checks]]
+kind = "conformance"
+case = "promotion.stale_baseline_context"
+
+[[mutant]]
+id = "mutant.stale_baseline_unverified_at_promotion"
+title = "promotion skips re-verifying the named Baseline context"
+plan = "falsely accept stale Baselines (the reachable check)"
+requirements = ["AEVC-VRF-0007", "AEVC-PRO-0001"]
+invariants = ["INV-013", "INV-021"]
+threats = ["T-13", "T-18"]
+file = "crates/openaevc/src/runtime/handlers/promotion.rs"
+find = "        packs::check_baseline_context(tx, c)?;"
+replace = "        let _ = c;"
+[[mutant.checks]]
+kind = "testkit"
+test = "ma_m11"
+name = "ma_04_a_named_baseline_that_no_longer_verifies_blocks_promotion"
+
+[[mutant]]
+id = "mutant.generation_cas_bypass"
+title = "a stale expected_generation is accepted"
+plan = "bypass the generation CAS (accept a stale `expected_generation`)"
+requirements = ["AEVC-LIFE-0001"]
+invariants = ["INV-011", "INV-012", "INV-014"]
+threats = ["T-13", "T-14"]
+file = "crates/openaevc/src/runtime/handlers/packs.rs"
+find = "    if p.generation != expected {"
+replace = "    if false && p.generation != expected {"
+[[mutant.checks]]
+kind = "conformance"
+case = "lifecycle.generations"
+
+[[mutant]]
+id = "mutant.seal_skips_revalidation"
+title = "seal writes the candidate without revalidating carried effects"
+plan = "skip seal revalidation of carried effects; rev 2: seal skips INV-041 revalidation"
+requirements = ["AEVC-LIFE-0008"]
+invariants = ["INV-041", "INV-042"]
+threats = ["T-07", "T-11"]
+file = "crates/openaevc/src/runtime/handlers/packs.rs"
+find = "    super::execution::revalidate_effects(tx, &p, &p.candidate_effects, p.generation)?;"
+replace = "    // mutant: seal revalidation skipped"
+[[mutant.checks]]
+kind = "conformance"
+case = "lifecycle.carry_forward"
+[[mutant.checks]]
+kind = "testkit"
+test = "reserved_prefix"
+name = "reserved_registrations_retire_without_rewriting_history"
+
+[[mutant]]
+id = "mutant.old_approval_reused"
+title = "a result counts for any generation and candidate (only the Baseline context is compared)"
+plan = "reuse old approval"
+requirements = ["AEVC-LIFE-0004", "AEVC-VRF-0003"]
+invariants = ["INV-013"]
+threats = ["T-13"]
+file = "crates/openaevc/src/verification/mod.rs"
+find = '''
+    r.generation == s.generation
+        && r.candidate == s.candidate
+        && r.baseline_context == s.baseline_context'''
+replace = '''
+    r.baseline_context == s.baseline_context'''
+[[mutant.checks]]
+kind = "conformance"
+case = "lifecycle.reopen_invalidates"
+[[mutant.checks]]
+kind = "testkit"
+test = "ma_m11"
+name = "ma_11_generation_one_evidence_is_never_accepted_for_generation_two"
+
+[[mutant]]
+id = "mutant.unknown_mandatory_operation_accepted"
+title = "registration accepts a mandatory operation the host does not offer"
+plan = "accept unknown mandatory operation"
+requirements = ["AEVC-EXT-0017"]
+invariants = ["INV-027"]
+threats = ["T-09"]
+file = "crates/openaevc/src/runtime/handlers/extensions.rs"
+find = "        if op.mandatory {"
+replace = "        if false && op.mandatory {"
+[[mutant.checks]]
+kind = "conformance"
+case = "extension.operation_descriptors"
+[[mutant.checks]]
+kind = "testkit"
+test = "streaming"
+name = "registration_accepts_mandatory_operations_only_where_offered"
+
+[[mutant]]
+id = "mutant.fake_containment"
+title = "the unconfined runner claims to confine"
+plan = "fake extension containment"
+requirements = ["AEVC-EXT-0015", "AEVC-EXT-0014"]
+invariants = ["INV-029", "INV-046"]
+threats = ["T-24", "T-09"]
+file = "crates/openaevc/src/extension/host.rs"
+find = "        !matches!(self, Runner::Unconfined)"
+replace = "        true"
+[[mutant.checks]]
+kind = "conformance"
+case = "extension.runner_policy"
+
+[[mutant]]
+id = "mutant.transaction_event_dropped"
+title = "a commit with several events journals all but its first"
+plan = "drop one transaction event"
+requirements = ["AEVC-EVT-0001", "AEVC-EVT-0002"]
+invariants = ["INV-006", "INV-017"]
+threats = ["T-19"]
+file = "crates/openaevc/src/runtime/tx.rs"
+find = "        for (i, p) in std::mem::take(&mut self.events).into_iter().enumerate() {"
+replace = "        for (i, p) in { let mut v = std::mem::take(&mut self.events); if v.len() > 1 { v.remove(0); } v }.into_iter().enumerate() {"
+[[mutant.checks]]
+kind = "conformance"
+case = "events.journal"
+
+[[mutant]]
+id = "mutant.failed_verifier_marked_passed"
+title = "a FAIL verdict is recorded as PASS"
+plan = "mark a failed verifier successful"
+requirements = ["AEVC-VRF-0001", "AEVC-VRF-0002"]
+invariants = ["INV-031"]
+threats = ["T-10"]
+file = "crates/openaevc/src/runtime/handlers/evidence.rs"
+find = "    let out: VerifyOutput = ext::decode(&rec, inv.output)?;"
+replace = "    let mut out: VerifyOutput = ext::decode(&rec, inv.output)?; if out.status == crate::protocol::VerificationStatus::Fail { out.status = crate::protocol::VerificationStatus::Pass; }"
+[[mutant.checks]]
+kind = "conformance"
+case = "verification.results"
+
+[[mutant]]
+id = "mutant.altered_evidence_bytes"
+title = "the store serves an object without comparing its bytes with its digest"
+plan = "return altered evidence bytes"
+requirements = ["AEVC-OBJ-0001", "AEVC-EVD-0001"]
+invariants = ["INV-001", "INV-021"]
+threats = ["T-18"]
+file = "crates/openaevc/src/store/sqlite.rs"
+find = "        ImmutableObject::from_bytes(&bytes, Some(*digest))"
+replace = "        ImmutableObject::from_bytes(&bytes, None)"
+[[mutant.checks]]
+kind = "testkit"
+test = "ma_m11"
+name = "ma_16_a_corrupted_evidence_blob_blocks_dependent_readiness"
+[[mutant.checks]]
+kind = "testkit"
+test = "ma_m11"
+name = "ma_16_a_well_formed_substitution_is_refused_by_its_digest"
+
+[[mutant]]
+id = "mutant.stale_index_trusted"
+title = "an indexed listing trusts its row instead of the authoritative pack state"
+plan = "trust stale index readiness; projection non-authoritativeness"
+requirements = ["AEVC-LIFE-0012"]
+invariants = ["INV-023", "INV-024"]
+threats = ["T-18"]
+file = "crates/openaevc/src/runtime/derived.rs"
+find = "                Some(p) if p.state == state => packs.push(entry(&p)),"
+replace = "                Some(p) => packs.push(entry(&p)),"
+[[mutant.checks]]
+kind = "testkit"
+test = "derived_index"
+name = "drop_corrupt_and_rebuild_never_change_answers_or_authority"
+
+[[mutant]]
+id = "mutant.idempotency_fingerprint_skipped"
+title = "a recorded request ID with a different envelope returns the old receipt"
+plan = "skip idempotency fingerprint"
+requirements = ["AEVC-AUTH-0006"]
+invariants = ["INV-018", "INV-043"]
+threats = ["T-04", "T-05"]
+file = "crates/openaevc/src/runtime/mod.rs"
+find = "            if rec.envelope_digest != digest {"
+replace = "            if false && rec.envelope_digest != digest {"
+[[mutant.checks]]
+kind = "conformance"
+case = "authority.idempotency"
+
+[[mutant]]
+id = "mutant.indeterminate_concealed"
+title = "an external invocation without a committed result is never marked INDETERMINATE"
+plan = "conceal an indeterminate external result"
+requirements = ["AEVC-EXT-0014"]
+invariants = ["INV-020", "INV-046"]
+threats = ["T-24"]
+file = "crates/openaevc/src/runtime/ext.rs"
+find = '''        if rec.state != "STARTED" {
+            continue;
+        }
+        rec.state = "INDETERMINATE".into();'''
+replace = '''        if rec.state != "STARTED" || !rec.state.is_empty() {
+            continue;
+        }
+        rec.state = "INDETERMINATE".into();'''
+[[mutant.checks]]
+kind = "conformance"
+case = "extension.indeterminate_invocations"
+
+[[mutant]]
+id = "mutant.verifier_scope_widened"
+title = "a verifier may read any resource, not only the candidate's effect targets (DEV-17)"
+plan = "widen the verifier read scope"
+requirements = ["AEVC-VRF-0008", "AEVC-EXT-0005"]
+invariants = []
+threats = ["T-09", "T-10"]
+file = "crates/openaevc/src/runtime/ext.rs"
+find = "                let in_scope = self.scope.iter().any(|r| {"
+replace = "                let in_scope = true || self.scope.iter().any(|r| {"
+[[mutant.checks]]
+kind = "conformance"
+case = "verification.read_scope"
+
+[[mutant]]
+id = "mutant.invocation_record_lost"
+title = "an external invocation is started without its durable record (step 7h phase 2)"
+plan = "lose the invocation's start record"
+requirements = ["AEVC-EXT-0014"]
+invariants = []
+threats = ["T-24"]
+file = "crates/openaevc/src/runtime/ext.rs"
+find = '''    let batch = t.into_batch(events)?;
+    tx.rt.store.commit(batch)?;'''
+replace = '''    let _batch = t.into_batch(events)?;'''
+[[mutant.checks]]
+kind = "testkit"
+test = "simulation"
+name = "external_uncertainty_known_transitions_memory"
+protocol_surface = true
+
+[[mutant]]
+id = "mutant.invocation_false_completion"
+title = "a failed external invocation is recorded COMPLETED instead of INDETERMINATE (step 7h phase 2)"
+plan = "mark a failed invocation as completed"
+requirements = ["AEVC-EXT-0014", "AEVC-EXT-0020"]
+invariants = []
+threats = ["T-24"]
+file = "crates/openaevc/src/runtime/ext.rs"
+find = '''        rec.state = "INDETERMINATE".into();'''
+replace = '''        rec.state = "COMPLETED".into();'''
+[[mutant.checks]]
+kind = "testkit"
+test = "simulation"
+name = "external_uncertainty_known_transitions_memory"
+protocol_surface = true
+
+[[mutant]]
+id = "mutant.invocation_auto_retry"
+title = "an INDETERMINATE invocation no longer blocks a plain re-run (step 7h phase 2)"
+plan = "allow an automatic re-run of an indeterminate invocation"
+requirements = ["AEVC-EXT-0014"]
+invariants = []
+threats = ["T-24"]
+file = "crates/openaevc/src/runtime/handlers/evidence.rs"
+find = '''    let blocked = previous.as_ref().filter(|r| r.state != "COMPLETED");'''
+replace = '''    let blocked = previous
+        .as_ref()
+        .filter(|r| r.state != "COMPLETED" && r.state != "INDETERMINATE");'''
+[[mutant.checks]]
+kind = "testkit"
+test = "simulation"
+name = "external_uncertainty_known_transitions_memory"
+protocol_surface = true
+
+[[mutant]]
+id = "mutant.ancestor_revocation_ignored"
+title = "only the leaf grant's revocation is checked, not its ancestors' (step 7h phase 1)"
+plan = "ignore revocation of a delegated grant's ancestors"
+requirements = ["AEVC-CAP-0005"]
+invariants = []
+threats = ["T-07"]
+file = "crates/openaevc/src/authority/mod.rs"
+find = '''        if view.is_revoked(&g.id)? {'''
+replace = '''        if view.is_revoked(&g.id)? && chain.is_empty() {'''
+[[mutant.checks]]
+kind = "testkit"
+test = "simulation"
+name = "delegation_and_revocation_known_transitions_memory"
+protocol_surface = true
+
+[[mutant]]
+id = "mutant.pack_constraint_ignored"
+title = "an aevc.packs-constrained grant authorizes checks without a pack (step 7h phase 1)"
+plan = "let a constrained grant authorize a pack-less check"
+requirements = ["AEVC-CAP-0009"]
+invariants = []
+threats = ["T-06"]
+file = "crates/openaevc/src/authority/mod.rs"
+find = '''            (Ok(set), Some(p)) => set.binary_search(&p.to_string()).is_ok(),
+            _ => false,'''
+replace = '''            (Ok(set), Some(p)) => set.binary_search(&p.to_string()).is_ok(),
+            _ => true,'''
+[[mutant.checks]]
+kind = "testkit"
+test = "simulation"
+name = "delegation_and_revocation_known_transitions_memory"
+protocol_surface = true
+
+# --- §16.4 rev 2 ------------------------------------------------------------------------------
+
+[[mutant]]
+id = "mutant.promotion_requires_equal_generation"
+title = "an effect must have been admitted at exactly the sealed generation (D1 regression)"
+plan = "promotion requires `== generation` (D1 regression)"
+requirements = ["AEVC-LIFE-0008", "AEVC-PRO-0001"]
+invariants = ["INV-041", "INV-056"]
+threats = ["T-13"]
+file = "crates/openaevc/src/runtime/handlers/execution.rs"
+find = "        } else if p.generation == 0 || p.generation > generation {"
+replace = "        } else if p.generation == 0 || p.generation != generation {"
+[[mutant.checks]]
+kind = "conformance"
+case = "lifecycle.carry_forward"
+
+[[mutant]]
+id = "mutant.facts_last_write_wins"
+title = "a fact produced twice by one invocation keeps the last value"
+plan = "`mutant.facts_last_write_wins`: last-write-wins fact merge at ingestion"
+requirements = ["AEVC-POL-0007", "AEVC-POL-0008"]
+invariants = ["INV-047"]
+threats = ["T-10"]
+file = "crates/openaevc/src/runtime/ext.rs"
+find = "        if facts.insert(k.clone(), v).is_some() {"
+replace = "        if facts.insert(k.clone(), v).is_some() && k.is_empty() {"
+[[mutant.checks]]
+kind = "conformance"
+case = "policy.reserved_facts"
+
+[[mutant]]
+id = "mutant.facts_last_write_wins.normalize"
+title = "a fact produced by two bound results keeps the later value instead of colliding"
+plan = "`mutant.facts_last_write_wins`: last-write-wins fact merge at normalisation"
+requirements = ["AEVC-POL-0007", "AEVC-POL-0008"]
+invariants = ["INV-047"]
+threats = ["T-10"]
+file = "crates/openaevc/src/verification/mod.rs"
+find = '''                Some(&j) if j != i => {
+                    collided.insert(k.clone());
+                }'''
+replace = '''                Some(&j) if j != i => {
+                    collided.retain(|_: &String| true);
+                    out.facts.insert(k.clone(), v.clone());
+                }'''
+[[mutant.checks]]
+kind = "conformance"
+case = "policy.fact_collision"
+[[mutant.checks]]
+kind = "lib"
+name = "verification::tests::normalization_refuses_forged_and_colliding_facts"
+
+[[mutant]]
+id = "mutant.facts_reserved_prefix_allowed"
+title = "an extension fact under a runtime-reserved prefix is admitted"
+plan = "`mutant.facts_reserved_prefix_allowed`"
+requirements = ["AEVC-POL-0007"]
+invariants = ["INV-047"]
+threats = ["T-10", "T-11"]
+file = "crates/openaevc/src/runtime/ext.rs"
+find = "        if names::is_reserved_fact(&k) {"
+replace = "        if names::is_reserved_fact(&k) && k.is_empty() {"
+[[mutant.checks]]
+kind = "conformance"
+case = "policy.reserved_facts"
+[[mutant.checks]]
+kind = "conformance"
+case = "policy.reserved_prefix_owner"
+
+[[mutant]]
+id = "mutant.facts_string_prefix_match"
+title = "namespace ownership uses a plain string prefix"
+plan = "`mutant.facts_string_prefix_match`"
+requirements = ["AEVC-POL-0008"]
+invariants = ["INV-047"]
+threats = ["T-10"]
+file = "crates/openaevc/src/core/names.rs"
+find = '''    name.strip_prefix(ns)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '/']))'''
+replace = '''    name.starts_with(ns)'''
+[[mutant.checks]]
+kind = "conformance"
+case = "policy.reserved_facts"
+[[mutant.checks]]
+kind = "conformance"
+case = "policy.fact_namespaces"
+
+[[mutant]]
+id = "mutant.genesis_snapshot_count_only"
+title = "the genesis source snapshot ignores row contents (count only)"
+plan = "`mutant.genesis_snapshot_count_only`"
+requirements = ["AEVC-REC-0006"]
+invariants = ["INV-054", "INV-025"]
+threats = ["T-20"]
+file = "crates/openaevc/src/store/genesis.rs"
+find = "            root = snapshot_step(root, &d);"
+replace = "            root = snapshot_step(root, &DeltaEntry { digest: crate::protocol::Digest::ZERO, ..d });"
+[[mutant.checks]]
+kind = "testkit"
+test = "genesis_migration"
+name = "changed_rows_are_refused_and_the_backup_restores"
+
+[[mutant]]
+id = "mutant.authority_fail_open"
+title = "a storage error in the revocation lookup reads as not revoked"
+plan = "`mutant.authority_fail_open`"
+requirements = ["AEVC-CAP-0008"]
+invariants = ["INV-048"]
+threats = ["T-01", "T-07"]
+file = "crates/openaevc/src/runtime/view.rs"
+find = '''            .peek::<GrantRecord>(records::GRANT, &records::key(&self.tx.ns, id))?
+            .is_some_and(|g| g.revoked))'''
+replace = '''            .peek::<GrantRecord>(records::GRANT, &records::key(&self.tx.ns, id))
+            .unwrap_or(None)
+            .is_some_and(|g| g.revoked))'''
+[[mutant.checks]]
+kind = "conformance"
+case = "full.fail_closed_authority"
+[[mutant.checks]]
+kind = "testkit"
+test = "known_defects"
+name = "d6_a_failing_revocation_lookup_never_reads_as_not_revoked"
+
+[[mutant]]
+id = "mutant.constrained_grant_without_pack"
+title = "an `aevc.packs`-constrained grant authorizes a request that names no pack"
+plan = "a constrained grant authorises a check with no pack"
+requirements = ["AEVC-CAP-0009"]
+invariants = ["INV-050"]
+threats = ["T-06"]
+file = "crates/openaevc/src/authority/mod.rs"
+find = '''            (Ok(set), Some(p)) => set.binary_search(&p.to_string()).is_ok(),
+            _ => false,'''
+replace = '''            (Ok(set), Some(p)) => set.binary_search(&p.to_string()).is_ok(),
+            (Ok(_), None) => true,
+            _ => false,'''
+[[mutant.checks]]
+kind = "conformance"
+case = "capability.pack_scope"
+
+[[mutant]]
+id = "mutant.freshness_before_replay_lookup"
+title = "freshness is checked before the request record is looked up"
+plan = "freshness checked before replay lookup"
+requirements = ["AEVC-AUTH-0006", "AEVC-AUTH-0008"]
+invariants = ["INV-018", "INV-043"]
+threats = ["T-04"]
+file = "crates/openaevc/src/runtime/mod.rs"
+find = '''        let store = &self.shared.store;
+        if let Some(rec) = store.get_request(&env.caller, &env.request_id)? {
+            if rec.envelope_digest != digest {'''
+replace = '''        self.check_fresh(env)?;
+        let store = &self.shared.store;
+        if let Some(rec) = store.get_request(&env.caller, &env.request_id)? {
+            if rec.envelope_digest != digest {'''
+[[mutant.checks]]
+kind = "conformance"
+case = "authority.retention_horizon"
+
+[[mutant]]
+id = "mutant.request_id_beyond_retention_accepted"
+title = "a request ID older than the retention horizon R is not refused as outcome-unknown"
+plan = "reuse of a request ID beyond R accepted"
+requirements = ["AEVC-AUTH-0008"]
+invariants = ["INV-043"]
+threats = ["T-04"]
+file = "crates/openaevc/src/runtime/mod.rs"
+find = "        if i128::from(request_id_millis(&env.request_id)) < horizon {"
+replace = "        if false && i128::from(request_id_millis(&env.request_id)) < horizon {"
+[[mutant.checks]]
+kind = "conformance"
+case = "authority.retention_horizon"
+
+[[mutant]]
+id = "mutant.effect_idempotency_ignores_payload"
+title = "an effect key reused with a different proposal returns the first outcome"
+plan = "effect idempotency ignores the payload digest"
+requirements = ["AEVC-EXE-0010"]
+invariants = ["INV-044"]
+threats = ["T-05"]
+file = "crates/openaevc/src/runtime/handlers/execution.rs"
+find = "    if rec.proposal_digest != digest {"
+replace = "    if false && rec.proposal_digest != digest {"
+[[mutant.checks]]
+kind = "conformance"
+case = "execution.effect_idempotency"
+
+[[mutant]]
+id = "mutant.aggregate_without_state_delta"
+title = "pack results are written without appearing in the commit's state_delta"
+plan = "an aggregate written without a `state_delta` (killed by INV-057)"
+requirements = ["AEVC-REC-0005"]
+invariants = ["INV-054", "INV-057"]
+threats = ["T-19", "T-20"]
+file = "crates/openaevc/src/runtime/tx.rs"
+find = "        let delta = crate::store::state_delta(self.writes.iter().map(|((kind, key), body)| {"
+replace = "        let delta = crate::store::state_delta(self.writes.iter().filter(|((kind, _), _)| kind != crate::runtime::records::PACK_RESULTS).map(|((kind, key), body)| {"
+[[mutant.checks]]
+kind = "conformance"
+case = "verification.results"
+
+[[mutant]]
+id = "mutant.manifest_admitted_without_rehash"
+title = "a blob_manifest is admitted without comparing the reassembled hash"
+plan = "a manifest admitted without re-hashing; chunk validation"
+requirements = ["AEVC-XCH-0006"]
+invariants = ["INV-053", "INV-021"]
+threats = ["T-03", "T-16"]
+file = "crates/openaevc/src/runtime/handlers/exchange.rs"
+find = '''    if content != m.content_digest {
+        return Err(ProtocolError::new(
+            ErrorCode::DigestMismatch,'''
+replace = '''    if false && content != m.content_digest {
+        return Err(ProtocolError::new(
+            ErrorCode::DigestMismatch,'''
+[[mutant.checks]]
+kind = "conformance"
+case = "full.blob_manifest"
+
+[[mutant]]
+id = "mutant.client_origin_honoured"
+title = "client-registered evidence is recorded as host-obtained"
+plan = "a client-supplied `origin` honoured"
+requirements = ["AEVC-EVD-0003", "AEVC-EVD-0004"]
+invariants = ["INV-051"]
+threats = ["T-10", "T-11"]
+file = "crates/openaevc/src/runtime/handlers/evidence.rs"
+find = "        EvidenceOrigin::Registered,"
+replace = "        EvidenceOrigin::HostInvocation,"
+[[mutant.checks]]
+kind = "conformance"
+case = "evidence.origin"
+
+[[mutant]]
+id = "mutant.remediation_for_mismatched_subject"
+title = "a remediation status is emitted whatever subject the verifier echoed"
+plan = "a remediation fact emitted for a mismatched subject"
+requirements = ["AEVC-LIFE-0010"]
+invariants = ["INV-058"]
+threats = ["T-11"]
+file = "crates/openaevc/src/runtime/handlers/evidence.rs"
+find = "        if capable && echo == subject {"
+replace = "        if capable {"
+[[mutant.checks]]
+kind = "conformance"
+case = "lifecycle.remediation"
+
+[[mutant]]
+id = "mutant.transcript_out_of_order"
+title = "replay answers a host call from any matching entry, ignoring transcript order"
+plan = "a transcript replay that accepts an out-of-order host call (rev 3)"
+requirements = ["AEVC-EXT-0013"]
+invariants = ["INV-045"]
+threats = ["T-11", "T-24"]
+file = "crates/openaevc/src/extension/replay.rs"
+find = "        let Some(e) = self.transcript.entries.get(self.next) else {"
+replace = "        let Some(e) = self.transcript.entries.iter().find(|e| e.call == call.name()).or(self.transcript.entries.get(self.next)) else {"
+[[mutant.checks]]
+kind = "conformance"
+case = "extension.transcripts"
+[[mutant.checks]]
+kind = "testkit"
+test = "contract_02"
+name = "transcript_is_recorded_bound_and_replays_deterministically"
+
+[[mutant]]
+id = "mutant.genesis_page_out_of_order"
+title = "a genesis page with a duplicate or out-of-order index is accepted"
+plan = "a genesis page accepted out of order or duplicated (rev 3)"
+requirements = ["AEVC-REC-0006"]
+invariants = ["INV-054"]
+threats = ["T-20"]
+file = "crates/openaevc/src/store/genesis.rs"
+find = "        if p.index != self.pages {"
+replace = "        if false && p.index != self.pages {"
+[[mutant.checks]]
+kind = "testkit"
+test = "genesis_migration"
+name = "forged_genesis_events_fail_verification"
+
+[[mutant]]
+id = "mutant.reserved_prefix_registration"
+title = "an extension may register names under the reserved `aevc.` prefix"
+plan = "an extension registered under the reserved `aevc.` prefix (rev 3)"
+requirements = ["AEVC-EXT-0012"]
+invariants = ["INV-047"]
+threats = ["T-11"]
+file = "crates/openaevc/src/runtime/handlers/extensions.rs"
+find = "        .find(|n| crate::core::names::is_reserved(n))"
+replace = "        .find(|n| crate::core::names::is_reserved(n) && n.is_empty())"
+[[mutant.checks]]
+kind = "conformance"
+case = "extension.reserved_names"
+
+# --- owner's step-7c coverage list: chunk validation, storage integrity, migration ------------
+
+[[mutant]]
+id = "mutant.chunk_preverification_skipped"
+title = "decisions skip the pre-decision streaming verification of chunked evidence"
+plan = "chunk validation; storage-integrity verification (DEV-09, ADR 0035)"
+requirements = ["AEVC-REC-0007"]
+invariants = ["INV-021"]
+threats = ["T-18"]
+file = "crates/openaevc/src/runtime/handlers/evidence.rs"
+find = "    let content = super::exchange::reassemble(m, |c| {"
+replace = "    if !ns.to_string().is_empty() { return Ok(()); }\n    let content = super::exchange::reassemble(m, |c| {"
+[[mutant.checks]]
+kind = "conformance"
+case = "full.chunked_evidence_integrity"
+[[mutant.checks]]
+kind = "testkit"
+test = "evidence_chunk_integrity"
+name = "a_corrupted_chunk_at_any_position_blocks_qualification_and_promotion"
+
+[[mutant]]
+id = "mutant.unverified_payload_relied_on"
+title = "a decision relies on a chunked payload this command did not verify"
+plan = "chunk validation: revalidation at commit (DEV-09, ADR 0035)"
+requirements = ["AEVC-REC-0007"]
+invariants = ["INV-021", "INV-049"]
+threats = ["T-14", "T-18"]
+file = "crates/openaevc/src/runtime/handlers/evidence.rs"
+find = "        if !verified {"
+replace = "        if !verified && e.digest.hex().is_empty() {"
+[[mutant.checks]]
+kind = "testkit"
+test = "evidence_chunk_integrity"
+name = "a_payload_bound_after_the_verification_pass_is_not_relied_on"
+
+[[mutant]]
+id = "mutant.staged_chunk_digest_unchecked"
+title = "a staged chunk is accepted without matching the manifest's digest"
+plan = "chunk validation (AEVC-XCH-0007)"
+requirements = ["AEVC-XCH-0007", "AEVC-XCH-0006"]
+invariants = ["INV-053"]
+threats = ["T-03", "T-16"]
+file = "crates/openaevc/src/runtime/handlers/staging.rs"
+find = "    let obj = ImmutableObject::from_bytes(&bytes, Some(want))?;"
+replace = "    let obj = ImmutableObject::from_bytes(&bytes, None)?;"
+[[mutant.checks]]
+kind = "conformance"
+case = "full.staged_upload"
+
+[[mutant]]
+id = "mutant.journal_link_unchecked"
+title = "journal verification ignores a broken previous-hash link"
+plan = "storage-integrity verification; drop one transaction event"
+requirements = ["AEVC-EVT-0003", "AEVC-REC-0005"]
+invariants = ["INV-006", "INV-021"]
+threats = ["T-18", "T-20"]
+file = "crates/openaevc/src/core/events.rs"
+find = "        if e.previous_hash != hash {"
+replace = "        if e.previous_hash != hash && e.sequence == 0 {"
+[[mutant.checks]]
+kind = "conformance"
+case = "full.state_integrity"
+[[mutant.checks]]
+kind = "testkit"
+test = "recovery"
+name = "a_rehashed_forged_event_breaks_the_hash_chain"
+
+[[mutant]]
+id = "mutant.migration_without_backup"
+title = "paged genesis runs without a confirmed readable backup"
+plan = "migration (plan §13.4 `genesis.trust_precondition`)"
+requirements = ["AEVC-REC-0006"]
+invariants = ["INV-025"]
+threats = ["T-20"]
+file = "crates/openaevc/src/store/genesis.rs"
+find = "pub fn check_backup(path: &std::path::Path) -> Result<()> {"
+replace = "pub fn check_backup(path: &std::path::Path) -> Result<()> {\n    if !path.as_os_str().is_empty() { return Ok(()); }"
+[[mutant.checks]]
+kind = "testkit"
+test = "genesis_migration"
+name = "preconditions_refuse_and_leave_the_root_untouched"
+
+[[mutant]]
+id = "mutant.retirement_keeps_active"
+title = "reserved-prefix retirement records the mapping but leaves the registration active"
+plan = "migration: reserved-prefix retirement (ADR 0031)"
+requirements = ["AEVC-EXT-0019"]
+invariants = ["INV-025"]
+threats = ["T-20", "T-11"]
+file = "crates/openaevc/src/runtime/reserved.rs"
+find = '''            r.active = false;
+            r.retired_reserved = Some(to.clone());'''
+replace = '''            r.retired_reserved = Some(to.clone());'''
+[[mutant.checks]]
+kind = "testkit"
+test = "reserved_prefix"
+name = "reserved_registrations_retire_without_rewriting_history"
+
+[[mutant]]
+id = "mutant.retired_authority_inherited"
+title = "effects admitted under a retired registration revalidate once a replacement provides the kind"
+plan = "ADR 0031 acceptance: the mapping grants no authority"
+requirements = ["AEVC-EXT-0019", "AEVC-LIFE-0008"]
+invariants = ["INV-041"]
+threats = ["T-11"]
+file = "crates/openaevc/src/runtime/handlers/execution.rs"
+find = "                                .is_some_and(|r| r.retired_reserved.is_some()) =>"
+replace = "                                .is_some_and(|r| r.retired_reserved.is_some() && r.active) =>"
+[[mutant.checks]]
+kind = "testkit"
+test = "reserved_prefix"
+name = "a_replacement_never_inherits_the_retired_registrations_authority"
+
+# --- external-effect handling and executable identity (ADR 0036, ADR 0037) ---------------------
+
+[[mutant]]
+id = "mutant.incomplete_exchange_passes"
+title = "a whole result frame counts even when the exchange does not complete"
+plan = "external-effect handling (ADR 0036, AEVC-EXT-0020)"
+requirements = ["AEVC-EXT-0020", "AEVC-EXT-0014"]
+invariants = ["INV-020", "INV-031"]
+threats = ["T-24"]
+file = "crates/openaevc/src/extension/host.rs"
+find = "        let r = self.await_exit();"
+replace = "        let r = self.await_exit().or(Ok(()));"
+[[mutant.checks]]
+kind = "conformance"
+case = "extension.partial_output"
+
+[[mutant]]
+id = "mutant.unverified_artifact_executed"
+title = "a pinned native artifact runs from its registered path without verification"
+plan = "executable identity (ADR 0037, AEVC-EXT-0021)"
+requirements = ["AEVC-EXT-0021", "AEVC-EXT-0008"]
+invariants = ["INV-028"]
+threats = ["T-11", "T-03"]
+file = "crates/openaevc/src/extension/host.rs"
+find = "            Some(pinned) => limits.exec_cache.verified(&ep.program, pinned, deadline)?,"
+replace = "            Some(_) => ep.program.clone(),"
+[[mutant.checks]]
+kind = "testkit"
+test = "artifact_execution"
+name = "a_replaced_or_rewritten_artifact_is_refused_before_anything_runs"
+
+[[mutant]]
+id = "mutant.retained_copy_identity_unchecked"
+title = "a settled verified copy is reused without comparing its file identity"
+plan = "executable identity (ADR 0037 step 7d: re-verification of the retained copy)"
+requirements = ["AEVC-EXT-0021"]
+invariants = ["INV-028"]
+threats = ["T-11", "T-03"]
+file = "crates/openaevc/src/extension/artifact.rs"
+find = "        if r.identity.is_some() && now != r.identity {"
+replace = "        if false && r.identity.is_some() && now != r.identity {"
+[[mutant.checks]]
+kind = "lib"
+name = "extension::artifact::tests::a_settled_copy_is_reused_by_identity_and_any_change_to_it_is_detected"
+
+[[mutant]]
+id = "mutant.preflight_after_journal"
+title = "an external verifier's artifact is verified only after the invocation is journaled"
+plan = "do not classify a failure before external invocation as indeterminate (ADR 0037 step 7d, AEVC-EXT-0014)"
+requirements = ["AEVC-EXT-0014", "AEVC-EXT-0021"]
+invariants = ["INV-020"]
+threats = ["T-19"]
+file = "crates/openaevc/src/runtime/handlers/evidence.rs"
+find = "        Some(ext::preflight(tx, &rec)?)"
+replace = "        None"
+[[mutant.checks]]
+kind = "testkit"
+test = "artifact_execution"
+name = "a_refused_preflight_is_never_an_external_invocation"
+
+[[mutant]]
+id = "mutant.preflight_window_unfenced"
+title = "a Namespace change during the unlocked artifact preflight is absorbed, not fenced"
+plan = "fence the unlocked preflight window (ADR 0037 step 7d; INV-049)"
+requirements = ["AEVC-EVT-0006", "AEVC-EXT-0014"]
+invariants = ["INV-049"]
+threats = ["T-14", "T-19"]
+file = "crates/openaevc/src/runtime/ext.rs"
+find = "    if tx.was_unlocked() && !tx.head_is_current()? {"
+replace = "    if false && tx.was_unlocked() && !tx.head_is_current()? {"
+[[mutant.checks]]
+kind = "testkit"
+test = "concurrency"
+name = "a_namespace_change_during_artifact_verification_reruns_the_command"
+
+# --- step 7a hand mutants, now automated ("Sensitivity" in the scenario traceability) --------------
+
+[[mutant]]
+id = "mutant.seal_ignores_active_executions"
+title = "seal proceeds while a work unit has an active execution"
+plan = "step 7a: seal ignores active executions"
+requirements = ["AEVC-LIFE-0002"]
+invariants = ["INV-011", "INV-055"]
+threats = ["T-14", "T-19"]
+file = "crates/openaevc/src/runtime/handlers/packs.rs"
+find = '''            .flatten()
+            .is_some()
+        {'''
+replace = '''            .flatten()
+            .is_some_and(|_| false)
+        {'''
+[[mutant.checks]]
+kind = "conformance"
+case = "lifecycle.sealing"
+
+[[mutant]]
+id = "mutant.stale_execution_contributes"
+title = "an execution admitted at an earlier generation can still contribute"
+plan = "step 7a: a stale execution may still contribute (admission-generation fence removed)"
+requirements = ["AEVC-LIFE-0001", "AEVC-EXE-0005"]
+invariants = ["INV-012", "INV-049"]
+threats = ["T-13", "T-08"]
+file = "crates/openaevc/src/runtime/handlers/execution.rs"
+find = "    if pack.generation != e.generation {"
+replace = "    if false && pack.generation != e.generation {"
+[[mutant.checks]]
+kind = "conformance"
+case = "execution.generation_fence"
+
+[[mutant]]
+id = "mutant.replay_record_ignored"
+title = "the request record is ignored, so a retried envelope runs again"
+plan = "step 7a: the request record is ignored on replay"
+requirements = ["AEVC-AUTH-0005", "AEVC-AUTH-0006"]
+invariants = ["INV-018", "INV-043"]
+threats = ["T-04", "T-05"]
+file = "crates/openaevc/src/runtime/mod.rs"
+find = "        if let Some(rec) = store.get_request(&env.caller, &env.request_id)? {"
+replace = "        if let Some(rec) = store.get_request(&env.caller, &env.request_id)?.filter(|_| false) {"
+[[mutant.checks]]
+kind = "conformance"
+case = "authority.idempotency"
+
+# --- versioning (ADR 0033) --------------------------------------------------------------------
+
+[[mutant]]
+id = "mutant.object_stamp_ignores_0_2_fields"
+title = "objects carrying 0.2 fields are stamped (and accepted as) 0.1.0"
+plan = "cross-version downgrade (ADR 0033, AEVC-VER-0005)"
+requirements = ["AEVC-VER-0005", "AEVC-VER-0007"]
+invariants = ["INV-039", "INV-005"]
+threats = ["T-23"]
+file = "crates/openaevc/src/protocol/compat.rs"
+find = "    if object_feature_0_2(kind, body).is_some() {"
+replace = "    if object_feature_0_2(kind, body).is_some() && body.is_null() {"
+[[mutant.checks]]
+kind = "conformance"
+case = "core.version_0_1_requests"
+[[mutant.checks]]
+kind = "conformance"
+case = "compat.version_security_fields"
+
+[[mutant]]
+id = "mutant.unrepresentable_object_served"
+title = "a 0.1 query result may embed a 0.2 object"
+plan = "cross-version downgrade (ADR 0033, AEVC-VER-0007)"
+requirements = ["AEVC-VER-0007"]
+invariants = ["INV-039"]
+threats = ["T-23"]
+file = "crates/openaevc/src/runtime/mod.rs"
+find = "        match crate::protocol::compat::object_above(&result, version) {"
+replace = "        match crate::protocol::compat::object_above(&result, version).filter(|_| false) {"
+[[mutant.checks]]
+kind = "conformance"
+case = "core.version_0_1_requests"
+
+[[mutant]]
+id = "mutant.legacy_root_never_marked"
+title = "the first v0.2 commit to a v0.1.0 root does not mark it schema 2, so the v0.1 binary still opens it"
+plan = "§16.5 Scenario T: a v0.1 binary refuses the upgraded root (ADR 0038)"
+requirements = ["AEVC-REC-0006"]
+invariants = []
+threats = ["T-23"]
+file = "crates/openaevc/src/store/sqlite.rs"
+find = "        let marks = self.schema.load(std::sync::atomic::Ordering::Acquire) < SCHEMA_VERSION;"
+replace = "        let marks = false && self.schema.load(std::sync::atomic::Ordering::Acquire) < SCHEMA_VERSION;"
+[[mutant.checks]]
+kind = "testkit"
+test = "scenarios"
+name = "t::the_d1_stuck_pack_becomes_promotable_after_requalification"
+protocol_surface = false
+[[mutant.checks]]
+kind = "itest"
+package = "openaevc"
+test = "storage"
+name = "a_v01_root_is_marked_by_its_first_commit_only"
+
+[[mutant]]
+id = "mutant.prune_never_marks"
+title = "request pruning deletes rows of a v0.1.0 root without marking it schema 2"
+plan = "§16.5 Scenario T: a v0.1 binary refuses the upgraded root (ADR 0038)"
+requirements = ["AEVC-REC-0006"]
+invariants = []
+threats = ["T-23"]
+file = "crates/openaevc/src/store/sqlite.rs"
+find = "        let marks = n > 0 && self.schema_version() < SCHEMA_VERSION;"
+replace = "        let marks = false && n > 0 && self.schema_version() < SCHEMA_VERSION;"
+[[mutant.checks]]
+kind = "itest"
+package = "openaevc"
+test = "storage"
+name = "maintenance_deletes_mark_a_v01_root_and_no_op_maintenance_does_not"
+
+[[mutant]]
+id = "mutant.gc_never_marks"
+title = "garbage collection deletes object rows of a v0.1.0 root without marking it schema 2"
+plan = "§16.5 Scenario T: a v0.1 binary refuses the upgraded root (ADR 0038)"
+requirements = ["AEVC-REC-0006"]
+invariants = []
+threats = ["T-23"]
+file = "crates/openaevc/src/store/sqlite.rs"
+find = "        let marks = report.removed > 0 && self.schema_version() < SCHEMA_VERSION;"
+replace = "        let marks = false && report.removed > 0 && self.schema_version() < SCHEMA_VERSION;"
+[[mutant.checks]]
+kind = "itest"
+package = "openaevc"
+test = "storage"
+name = "maintenance_deletes_mark_a_v01_root_and_no_op_maintenance_does_not"
+
+[[mutant]]
+id = "mutant.from_canonical_round_trip_skipped"
+title = "typed canonical decoding no longer compares the re-encoding with the input bytes (step 7e removed the duplicate comparison; the remaining one must stay)"
+plan = "§16.4: canonical objects; Scenario K memory fix must not weaken decoding"
+requirements = ["AEVC-OBJ-0001"]
+invariants = []
+threats = ["T-02"]
+file = "crates/openaevc/src/canonical/mod.rs"
+find = "    if to_canonical(&v)? != bytes {"
+replace = "    if false && to_canonical(&v)? != bytes {"
+[[mutant.checks]]
+kind = "itest"
+package = "openaevc"
+test = "canonical"
+name = "typed_decode_rejects_values_lost_in_round_trip"
+
+[[mutant]]
+id = "mutant.blob_body_extra_fields_accepted"
+title = "the copy-free Blob body check accepts fields other than media_type and data"
+plan = "§16.4: strict object bodies; Scenario K memory fix must not weaken validation"
+requirements = ["AEVC-OBJ-0001"]
+invariants = []
+threats = ["T-02"]
+file = "crates/openaevc/src/core/object.rs"
+find = "        (o.get(\"media_type\"), o.get(\"data\"), o.len())"
+replace = "        (o.get(\"media_type\"), o.get(\"data\"), 2)"
+[[mutant.checks]]
+kind = "lib"
+name = "core::object::tests::blob_body_agrees_with_the_strict_round_trip"
+
+[[mutant]]
+id = "mutant.blob_body_data_unchecked"
+title = "the copy-free Blob body check does not decode data, so non-canonical base64 is admitted"
+plan = "§16.4: strict object bodies; Scenario K memory fix must not weaken validation"
+requirements = ["AEVC-OBJ-0001"]
+invariants = []
+threats = ["T-02"]
+file = "crates/openaevc/src/core/object.rs"
+find = "            .decode_slice(part, &mut buf)"
+replace = "            .decode_slice(&part[..0], &mut buf)"
+[[mutant.checks]]
+kind = "lib"
+name = "core::object::tests::blob_body_agrees_with_the_strict_round_trip"
+
+[[mutant]]
+id = "mutant.registered_evidence_marked_host"
+title = "evidence a principal registers is recorded with origin HOST_INVOCATION, so an external claim counts as host-run"
+plan = "§2.4 B-03: an external execution claim cannot bypass verification or qualification; §7.6 trust classes"
+requirements = ["AEVC-EVD-0003"]
+invariants = []
+threats = ["T-24"]
+file = "crates/openaevc/src/runtime/handlers/evidence.rs"
+find = "        EvidenceOrigin::Registered,"
+replace = "        EvidenceOrigin::HostInvocation,"
+[[mutant.checks]]
+kind = "testkit"
+test = "boundary"
+name = "b03_an_external_claim_cannot_bypass_verification_or_qualification"
+protocol_surface = true
+
+[[mutant]]
+id = "mutant.effect_provenance_misattributed"
+title = "an applied effect's provenance names the harness as its provider, so effects are not attributed to the provider that submitted them"
+plan = "§2.4 B-04: multiple workers share one pack with correct attribution; T-12"
+requirements = ["AEVC-EXE-0009"]
+invariants = []
+threats = ["T-12"]
+file = "crates/openaevc/src/runtime/handlers/execution.rs"
+find = "        provider: e.provider.clone(),\n        worker: e.worker.as_ref().map(|w| w.id.clone()),\n        harness: e.harness.clone(),\n        extension: Some(extension),"
+replace = "        provider: e.harness.clone(),\n        worker: e.worker.as_ref().map(|w| w.id.clone()),\n        harness: e.harness.clone(),\n        extension: Some(extension),"
+[[mutant.checks]]
+kind = "testkit"
+test = "boundary"
+name = "b04_two_providers_share_one_pack"
+protocol_surface = true
+
+# --- daemon simulator sensitivity (step 7f phase 2) --------------------------------------------
+# The same edits as two step-7c mutants, checked by the daemon-backed simulator instead of the
+# in-process conformance cases: the simulator must detect them through the real daemon.
+
+[[mutant]]
+id = "mutant.sim_daemon_generation_cas_bypass"
+title = "a stale expected_generation is accepted (detected by the daemon simulator)"
+plan = "§16.1 daemon-backed simulator; bypass the generation CAS"
+requirements = ["AEVC-LIFE-0001"]
+invariants = ["INV-011", "INV-012", "INV-014"]
+threats = ["T-13", "T-14"]
+file = "crates/openaevc/src/runtime/handlers/packs.rs"
+find = "    if p.generation != expected {"
+replace = "    if false && p.generation != expected {"
+[[mutant.checks]]
+kind = "itest"
+package = "openaevcd"
+test = "simulation_daemon"
+name = "daemon_model_agrees_on_known_transitions"
+protocol_surface = true
+
+[[mutant]]
+id = "mutant.sim_daemon_replay_record_ignored"
+title = "the request record is ignored, so a resent envelope runs again (detected by the daemon simulator)"
+plan = "§16.1 daemon-backed simulator; request replay"
+requirements = ["AEVC-AUTH-0005", "AEVC-AUTH-0006"]
+invariants = ["INV-018", "INV-043"]
+threats = ["T-04", "T-05"]
+file = "crates/openaevc/src/runtime/mod.rs"
+find = "        if let Some(rec) = store.get_request(&env.caller, &env.request_id)? {"
+replace = "        if let Some(rec) = store.get_request(&env.caller, &env.request_id)?.filter(|_| false) {"
+[[mutant.checks]]
+kind = "itest"
+package = "openaevcd"
+test = "simulation_daemon"
+name = "daemon_model_agrees_on_known_transitions"
+protocol_surface = true
+
+# Step 7h phase 3: the daemon simulator's full model (authority, external invocations, two
+# Namespaces) must detect these through the real daemon.
+
+[[mutant]]
+id = "mutant.sim_daemon_revocation_ignored"
+title = "a revoked grant still authorizes (detected by the daemon simulator)"
+plan = "§16.1 daemon-backed simulator; revocation through the API"
+requirements = ["AEVC-CAP-0005"]
+invariants = []
+threats = ["T-07"]
+file = "crates/openaevc/src/authority/mod.rs"
+find = "        if view.is_revoked(&g.id)? {"
+replace = "        if false && view.is_revoked(&g.id)? {"
+[[mutant.checks]]
+kind = "itest"
+package = "openaevcd"
+test = "simulation_daemon"
+name = "daemon_model_agrees_on_authority_policy_and_namespaces"
+protocol_surface = true
+
+[[mutant]]
+id = "mutant.sim_daemon_invocation_false_completion"
+title = "a failed external invocation is recorded COMPLETED (detected by the daemon simulator)"
+plan = "§16.1 daemon-backed simulator; external-invocation uncertainty"
+requirements = ["AEVC-EXT-0014", "AEVC-EXT-0020"]
+invariants = []
+threats = ["T-24"]
+file = "crates/openaevc/src/runtime/ext.rs"
+find = '''        rec.state = "INDETERMINATE".into();'''
+replace = '''        rec.state = "COMPLETED".into();'''
+[[mutant.checks]]
+kind = "itest"
+package = "openaevcd"
+test = "simulation_daemon"
+name = "daemon_model_agrees_on_authority_policy_and_namespaces"
+protocol_surface = true
+
+# --- fuzz/property sensitivity (step 7f phase 3) -----------------------------------------------
+
+[[mutant]]
+id = "mutant.canonical_trailing_bytes_accepted"
+title = "the canonical decoder accepts bytes after the first item"
+plan = "§16.3 cross-SDK differential parsing; T-02"
+requirements = ["AEVC-ENC-0005"]
+invariants = []
+threats = ["T-02"]
+file = "crates/openaevc/src/canonical/mod.rs"
+find = "    if d.pos != bytes.len() {"
+replace = "    if false && d.pos != bytes.len() {"
+[[mutant.checks]]
+kind = "itest"
+package = "openaevc"
+test = "canonical"
+name = "differential_corpus_matches_the_rust_codec"
+
+[[mutant]]
+id = "mutant.observation_inline_cap_doubled"
+title = "an inline observation payload up to twice the 64 KiB cap is accepted"
+plan = "§16.3 malformed observations; T-17"
+requirements = ["AEVC-OBS-0002"]
+invariants = []
+threats = ["T-17"]
+file = "crates/openaevc/src/runtime/handlers/execution.rs"
+find = "if crate::canonical::to_canonical(p)?.len() > MAX_INLINE_OBSERVATION {"
+replace = "if crate::canonical::to_canonical(p)?.len() > 2 * MAX_INLINE_OBSERVATION {"
+[[mutant.checks]]
+kind = "testkit"
+test = "observation_properties"
+name = "malformed_observations_are_refused_without_effect_and_valid_ones_recorded_once"
+protocol_surface = false
+
+# --- simulator oracle: leases and authority (step 7g phase 1A) ----------------------------------
+
+[[mutant]]
+id = "mutant.sim_lease_never_lost"
+title = "the sweep never marks an execution whose lease expired LOST"
+plan = "§16.1 expanded oracle: lease expiry and loss (AEVC-EXE-0005/0006)"
+requirements = ["AEVC-EXE-0005", "AEVC-EXE-0006"]
+invariants = []
+threats = ["T-11"]
+file = "crates/openaevc/src/runtime/handlers/execution.rs"
+find = "        if expired && !e.state.is_terminal() {"
+replace = "        if false && expired && !e.state.is_terminal() {"
+[[mutant.checks]]
+kind = "testkit"
+test = "simulation"
+name = "leases_and_authority_known_transitions_memory"
+protocol_surface = true
+
+[[mutant]]
+id = "mutant.sim_revoked_effect_revalidates"
+title = "seal and promotion revalidation ignore a grant revoked since an effect's admission"
+plan = "§16.1 expanded oracle: authorization at the commit boundary (AEVC-LIFE-0008, AEVC-PRO-0001)"
+requirements = ["AEVC-LIFE-0008", "AEVC-CAP-0005"]
+invariants = []
+threats = ["T-06"]
+file = "crates/openaevc/src/runtime/handlers/execution.rs"
+find = "    if !revoked.is_empty() {"
+replace = "    if false && !revoked.is_empty() {"
+[[mutant.checks]]
+kind = "testkit"
+test = "simulation"
+name = "leases_and_authority_known_transitions_memory"
+protocol_surface = true
+
+[[mutant]]
+id = "mutant.replay_props_record_ignored"
+title = "the request record is ignored, so a resent envelope runs again (detected by the replay property suite)"
+plan = "§16.3 replay window and request retention"
+requirements = ["AEVC-AUTH-0006", "AEVC-AUTH-0008"]
+invariants = ["INV-018"]
+threats = ["T-04"]
+file = "crates/openaevc/src/runtime/mod.rs"
+find = "        if let Some(rec) = store.get_request(&env.caller, &env.request_id)? {"
+replace = "        if let Some(rec) = store.get_request(&env.caller, &env.request_id)?.filter(|_| false) {"
+[[mutant.checks]]
+kind = "testkit"
+test = "replay_properties"
+name = "replays_are_answered_once_within_retention_and_never_re_executed"
+protocol_surface = false
+
+# --- simulator oracle: policy and evidence (step 7g phase 1B) -----------------------------------
+
+[[mutant]]
+id = "mutant.sim_new_evidence_keeps_qualification"
+title = "new evidence or a new verification result leaves a QUALIFIED pack QUALIFIED"
+plan = "§16.1 expanded oracle: re-evaluation after new facts (AEVC-VRF-0004)"
+requirements = ["AEVC-VRF-0004"]
+invariants = []
+threats = ["T-24"]
+file = "crates/openaevc/src/runtime/handlers/evidence.rs"
+find = "fn disqualify(tx: &mut Tx<'_>, p: &mut ChangePack) -> Result<()> {\n    if p.state == PackState::Qualified {"
+replace = "fn disqualify(tx: &mut Tx<'_>, p: &mut ChangePack) -> Result<()> {\n    if false && p.state == PackState::Qualified {"
+[[mutant.checks]]
+kind = "testkit"
+test = "simulation"
+name = "policy_and_evidence_known_transitions_memory"
+protocol_surface = true
+
+[[mutant]]
+id = "mutant.sim_stale_result_counts"
+title = "a verification result counts whatever generation and candidate it was bound to"
+plan = "§16.1 expanded oracle: stale verification after a generation change (AEVC-VRF-0003, AEVC-EVD-0002)"
+requirements = ["AEVC-VRF-0003", "AEVC-EVD-0002"]
+invariants = []
+threats = ["T-24"]
+file = "crates/openaevc/src/verification/mod.rs"
+find = "    r.generation == s.generation\n        && r.candidate == s.candidate\n        && r.baseline_context == s.baseline_context"
+replace = "    r.baseline_context == s.baseline_context"
+[[mutant.checks]]
+kind = "testkit"
+test = "simulation"
+name = "policy_and_evidence_known_transitions_memory"
+protocol_surface = true
+
+# --- Step 7i: owner decisions DEV-18 (a)-(i) and DEV-19 ---------------------------------------
+
+[[mutant]]
+id = "mutant.revoked_outranks_expired_in_chain"
+title = "a chain both revoked and expired reports revocation (DEV-18 (a))"
+plan = "step 7i: invert the in-chain failure precedence of AEVC-CAP-0010"
+requirements = ["AEVC-CAP-0010", "AEVC-ERR-0003"]
+invariants = []
+threats = ["T-07", "T-21"]
+file = "crates/openaevc/src/authority/mod.rs"
+find = "match (expired, revoked) {"
+replace = "match (expired.filter(|_| revoked.is_none()), revoked) {"
+[[mutant.checks]]
+kind = "conformance"
+case = "capability.failure_precedence"
+
+[[mutant]]
+id = "mutant.revoked_outranks_expired_across_chains"
+title = "among failing chains, a revoked one is reported before an expired one (DEV-18 (a))"
+plan = "step 7i: invert the cross-chain failure precedence of AEVC-CAP-0010"
+requirements = ["AEVC-CAP-0010"]
+invariants = []
+threats = ["T-07", "T-21"]
+file = "crates/openaevc/src/authority/mod.rs"
+find = "        ErrorCode::CapabilityExpired => 2,"
+replace = "        ErrorCode::CapabilityExpired => 0,"
+[[mutant.checks]]
+kind = "conformance"
+case = "capability.failure_precedence"
+
+[[mutant]]
+id = "mutant.quarantine_does_not_fence"
+title = "quarantine leaves live executions running (DEV-18 (f))"
+plan = "step 7i: drop the quarantine fence of AEVC-LIFE-0006"
+requirements = ["AEVC-LIFE-0006"]
+invariants = []
+threats = ["T-14", "T-19"]
+file = "crates/openaevc/src/runtime/handlers/packs.rs"
+find = "    super::execution::fence_pack(tx, id, \"fenced by quarantine\")?;"
+replace = "    if false {\n        super::execution::fence_pack(tx, id, \"fenced by quarantine\")?;\n    }"
+[[mutant.checks]]
+kind = "conformance"
+case = "lifecycle.quarantine_fence"
+
+[[mutant]]
+id = "mutant.abandon_does_not_fence"
+title = "abandoning an OPEN pack leaves live executions running (interpretation 6, step 7j)"
+plan = "step 7j: drop the abandonment fence of AEVC-LIFE-0006"
+requirements = ["AEVC-LIFE-0006", "AEVC-EXE-0004"]
+invariants = []
+threats = ["T-14", "T-19"]
+file = "crates/openaevc/src/runtime/handlers/packs.rs"
+find = "    super::execution::fence_pack(tx, id, \"fenced by abandonment\")?;"
+replace = "    if false {\n        super::execution::fence_pack(tx, id, \"fenced by abandonment\")?;\n    }"
+[[mutant.checks]]
+kind = "conformance"
+case = "lifecycle.abandon_fence"
+
+[[mutant]]
+id = "mutant.quarantined_worker_commands_allowed"
+title = "worker commands and cancellation are not refused QUARANTINED (DEV-18 (e))"
+plan = "step 7i: drop the worker-command quarantine refusal of AEVC-LIFE-0006"
+requirements = ["AEVC-LIFE-0006"]
+invariants = []
+threats = ["T-12", "T-14"]
+file = "crates/openaevc/src/runtime/handlers/execution.rs"
+find = "    if p.state == crate::protocol::PackState::Quarantined {"
+replace = "    if false && p.state == crate::protocol::PackState::Quarantined {"
+[[mutant.checks]]
+kind = "conformance"
+case = "lifecycle.quarantine_fence"
+
+[[mutant]]
+id = "mutant.quarantined_evidence_accepted"
+title = "evidence binds to a quarantined pack (DEV-18 (e))"
+plan = "step 7i: drop the evidence quarantine refusal of AEVC-LIFE-0006"
+requirements = ["AEVC-LIFE-0006"]
+invariants = []
+threats = ["T-10", "T-14"]
+file = "crates/openaevc/src/runtime/handlers/evidence.rs"
+find = "    if p.state == PackState::Quarantined {\n        return Err(packs::state_error(&p, \"bind evidence to\"));"
+replace = "    if false && p.state == PackState::Quarantined {\n        return Err(packs::state_error(&p, \"bind evidence to\"));"
+[[mutant.checks]]
+kind = "testkit"
+test = "owner_decisions"
+name = "dev18_e_quarantine_refuses_verification_evidence_qualification_and_promotion"
+
+[[mutant]]
+id = "mutant.worker_authority_before_lost"
+title = "the owner of a LOST execution learns its authorization failure, not EXECUTION_LOST (DEV-18 (g))"
+plan = "step 7i: authorize worker commands before ownership and the LOST check (AEVC-EXE-0004)"
+requirements = ["AEVC-EXE-0004", "AEVC-EXE-0006"]
+invariants = []
+threats = ["T-01", "T-21"]
+file = "crates/openaevc/src/runtime/handlers/execution.rs"
+find = "        return Err(err::not_found(\"execution not found\"));\n    };\n    let provider_principal"
+replace = "        return Err(err::not_found(\"execution not found\"));\n    };\n    authz_pack(tx, ctx, action, e.pack)?;\n    let provider_principal"
+[[mutant.checks]]
+kind = "conformance"
+case = "execution.worker_precedence"
+
+[[mutant]]
+id = "mutant.admission_state_before_scope"
+title = "StartExecution discloses the pack state before scope authorization (DEV-18 (i))"
+plan = "step 7i: check the pack state before AEVC-EXE-0002's scope authorization (AEVC-EXE-0001)"
+requirements = ["AEVC-EXE-0001", "AEVC-EXE-0002"]
+invariants = []
+threats = ["T-01", "T-21"]
+file = "crates/openaevc/src/runtime/handlers/execution.rs"
+find = "    // DEV-18 (i): the actor's authority over the requested scope"
+replace = "    {\n        let p: ChangePack = packs::load(tx, req.pack)?;\n        if p.state != crate::protocol::PackState::Open {\n            return Err(packs::state_error(&p, \"start an execution in\"));\n        }\n    }\n    // DEV-18 (i): the actor's authority over the requested scope"
+[[mutant.checks]]
+kind = "conformance"
+case = "execution.admission_precedence"
+
+[[mutant]]
+id = "mutant.quarantined_abandon_refused"
+title = "a quarantined pack cannot be abandoned (DEV-19)"
+plan = "step 7i: remove the QUARANTINED -> ABANDONED transition of AEVC-LIFE-0006"
+requirements = ["AEVC-LIFE-0006", "AEVC-LIFE-0005"]
+invariants = []
+threats = ["T-19"]
+file = "crates/openaevc/src/core/lifecycle.rs"
+find = "            | (Quarantined, Open | Sealed | Qualified | Abandoned)"
+replace = "            | (Quarantined, Open | Sealed | Qualified)"
+[[mutant.checks]]
+kind = "conformance"
+case = "lifecycle.quarantined_abandon"
+
+# --- Result paging (D12, ADR 0042 owner conditions, 2026-12-13) ---------------------------------
+
+[[mutant]]
+id = "mutant.result_page_splits_group"
+title = "a result page ends inside a group of results that share a sequence"
+plan = "ADR 0042 condition: no result skipped across pages (D12)"
+requirements = ["AEVC-QRY-0001", "AEVC-QRY-0010"]
+invariants = []
+threats = []
+file = "crates/openaevc/src/runtime/inspect.rs"
+find = "    if end > 0 && end < rest.len() && seq(&rest[end - 1]) == seq(&rest[end]) {"
+replace = "    if false && end > 0 && end < rest.len() && seq(&rest[end - 1]) == seq(&rest[end]) {"
+[[mutant.checks]]
+kind = "testkit"
+test = "result_paging"
+name = "a_maximal_transaction_group_pages_without_loss_or_repeat"
+[[mutant.checks]]
+kind = "lib"
+name = "runtime::inspect::tests::a_page_never_splits_results_of_one_sequence"
+
+[[mutant]]
+id = "mutant.result_page_exceeds_max_page"
+title = "a same-sequence group is carried past the configured page maximum"
+plan = "ADR 0042 condition: no page exceeds a hard configured work budget"
+requirements = ["AEVC-QRY-0001", "AEVC-QRY-0010", "AEVC-QRY-0009"]
+invariants = []
+threats = ["T-15"]
+file = "crates/openaevc/src/runtime/inspect.rs"
+find = "    if end > cap {"
+replace = "    if false && end > cap {"
+[[mutant.checks]]
+kind = "testkit"
+test = "result_paging"
+name = "a_group_larger_than_the_page_maximum_is_refused_not_split_or_carried"
+
+[[mutant]]
+id = "mutant.zero_max_page_opens"
+title = "a runtime opens with no valid page size"
+plan = "ADR 0042 condition: page bounds are well-formed"
+requirements = ["AEVC-QRY-0001"]
+invariants = []
+threats = ["T-15"]
+file = "crates/openaevc/src/runtime/mod.rs"
+find = "        if config.max_page == 0 {"
+replace = "        if false && config.max_page == 0 {"
+[[mutant.checks]]
+kind = "testkit"
+test = "result_paging"
+name = "a_zero_page_maximum_is_refused_at_open"

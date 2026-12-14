@@ -16,7 +16,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup show
-      - run: cargo build --release --locked -p openaevc-conformance-cli -p openaevc-ext-reference-kv -p openaevc-ext-reference-null -p openaevc-ext-conformance-fixtures
+      # The runner with fault injection, so the FULL data-root tampering cases run; built apart from
+      # the extensions so the feature is not unified into them.
+      - run: cargo build --release --locked -p openaevc-conformance-cli --features openaevc-conformance/fault-injection
+      - run: cargo build --release --locked -p openaevc-ext-reference-kv -p openaevc-ext-reference-null -p openaevc-ext-conformance-fixtures
+      # Separate builds, as the testkit does: the example and the WASM guest fixture.
+      - run: cargo build --release --locked -p openaevc-examples --bin openaevc-example-inventory-ledger
+      - name: WASM fixture
+        shell: bash
+        env:
+          RUSTFLAGS: --cfg getrandom_backend="unsupported"
+        run: cargo build --release --locked --target wasm32-unknown-unknown --manifest-path extensions/wasm-fixture/Cargo.toml --target-dir target/release/wasm-fixture
       - name: FULL in-process
         shell: bash
         run: |

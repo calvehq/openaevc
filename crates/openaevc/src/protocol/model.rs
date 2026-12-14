@@ -202,6 +202,13 @@ pub struct Provenance {
     pub runtime_instance: RuntimeInstanceId,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<Digest>,
+    /// v0.2: digest of the contract-0.2 `apply_effect` host-call transcript (AEVC-EXT-0013).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_call_transcript: Option<Digest>,
+    /// v0.2: the effect was applied by a contract-0.1 extension approved for external
+    /// `apply_effect` capabilities (weaker guarantees, AEVC-EXT-0005).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub legacy_external_apply: bool,
 }
 
 /// An effect accepted into a candidate.
@@ -406,6 +413,18 @@ pub struct WorkUnit {
     pub state: WorkUnitState,
 }
 
+/// *(v0.2, AEVC-VRF-0007, DEV-04)* The immutable Baseline context a ChangePack is built and
+/// verified against: an exact Baseline digest, or explicitly no Baseline. A pack created by a
+/// protocol-0.1 request records none (v0.1 meaning).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum BaselineContext {
+    /// Explicitly no Baseline.
+    None,
+    /// The Baseline with this digest.
+    Baseline(Digest),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SealInfo {
@@ -477,6 +496,10 @@ pub struct ChangePack {
     pub promotion: Option<PromotionInfo>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub metadata: Metadata,
+    /// *(v0.2)* The Baseline context of the current generation; absent for packs created by a
+    /// protocol-0.1 request (and for every pack stored before v0.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_context: Option<BaselineContext>,
 }
 
 // ---------------------------------------------------------------------------------------------

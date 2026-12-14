@@ -1,0 +1,17 @@
+# Out-of-tree MCP-style shim (boundary test B-07). Not a workspace member: it builds on its own,
+# against the public Rust SDK and the protocol types that SDK's API takes. No MCP or ACP library.
+[package]
+name = "openaevc-mcp-shim"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0"
+
+[workspace]
+
+[dependencies]
+openaevc-sdk = { path = "../../../sdk/rust" }
+# Default features only: the protocol and crypto types the SDK's API takes.
+openaevc = { path = "../../../crates/openaevc" }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util"] }

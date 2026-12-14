@@ -11,14 +11,22 @@ publish = false
 [lints]
 workspace = true
 
+# Data-root tampering and storage-failure injection for the FULL-profile integrity cases
+# (`full.state_integrity`, `full.fail_closed_authority`). Test builds only: without it those cases
+# report NOT_EXERCISED.
+[features]
+fault-injection = ["openaevc/fault-injection"]
+
 [dependencies]
-openaevc = { workspace = true, features = ["transport"] }
+openaevc = { workspace = true, features = ["transport", "wasm"] }
 openaevc-sdk.workspace = true
+openaevc-procinfo = { path = "../openaevc-procinfo" }
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "sync"] }
 
 [dev-dependencies]
+openaevc-conformance = { path = ".", features = ["fault-injection"] }
 openaevc-testkit.workspace = true
 axum.workspace = true

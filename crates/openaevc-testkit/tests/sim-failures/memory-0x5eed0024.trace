@@ -1,0 +1,39 @@
+seed 0x5eed0024
+step 35: Submit X0 b=Some("2"): model expects OK, runtime answered ExtensionFailed: extension did not start (send hello) within its startup budget
+
+   0 a0 Create                       want OK                     got OK
+   1 a0 Promote P0 g=1               want NotQualified           got NotQualified
+   2 a0 Promote P0 g=1               want NotQualified           got NotQualified
+   3 a2 Seal P0 eg=1                 want OK                     got OK
+   4 a1 AddWork P0 eg=1              want InvalidTransition      got InvalidTransition
+   5 a2 Qualify P0 g=1               want OK                     got OK
+   6 a3 Seal P0 eg=1                 want InvalidTransition      got InvalidTransition
+   7 replay of an accepted envelope
+   8 a0 AddWork P0 eg=1              want InvalidTransition      got InvalidTransition
+   9 a2 AddWork P0 eg=1              want InvalidTransition      got InvalidTransition
+  10 a3 Seal P0 eg=1                 want InvalidTransition      got InvalidTransition
+  11 a2 Seal P0 eg=1                 want InvalidTransition      got InvalidTransition
+  12 replay of an accepted envelope
+  13 a0 Qualify P0 g=1               want OK                     got OK
+  14 a3 Seal P0 eg=1                 want InvalidTransition      got InvalidTransition
+  15 a0 Seal P0 eg=1                 want InvalidTransition      got InvalidTransition
+  16 a3 Promote P0 g=1               want OK                     got OK
+  17 a2 Abandon P0 eg=1              want ImmutableObject        got ImmutableObject
+  18 a0 Reopen P0 eg=1               want ImmutableObject        got ImmutableObject
+  19 a0 Reopen P0 eg=1               want ImmutableObject        got ImmutableObject
+  20 a2 Reopen P0 eg=2               want ImmutableObject        got ImmutableObject
+  21 replay of an accepted envelope
+  22 a3 Promote P0 g=1               want ImmutableObject        got ImmutableObject
+  23 a0 AddWork P0 eg=1              want ImmutableObject        got ImmutableObject
+  24 a0 Reopen P0 eg=1               want ImmutableObject        got ImmutableObject
+  25 a1 Reopen P0 eg=1               want ImmutableObject        got ImmutableObject
+  26 a3 AddWork P0 eg=1              want ImmutableObject        got ImmutableObject
+  27 replay of an accepted envelope
+  28 a0 Baseline [P0]                want OK                     got OK
+  29 a1 Create                       want OK                     got OK
+  30 a1 Seal P0 eg=1                 want ImmutableObject        got ImmutableObject
+  31 a3 AddWork P1 eg=1              want OK                     got OK
+  32 a0 Reopen P1 eg=2               want InvalidTransition      got InvalidTransition
+  33 a3 Start P1 eg=2                want OK                     got OK
+  34 a3 Submit X0 a=Some("1")        want OK                     got OK
+  35 a3 Submit X0 b=Some("2")        want OK                     got ExtensionFailed

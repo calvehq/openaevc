@@ -56,6 +56,8 @@ object_kinds! {
     Receipt => "receipt",
     Baseline => "baseline",
     JournalCheckpoint => "journal_checkpoint",
+    HostCallTranscript => "host_call_transcript",
+    BlobManifest => "blob_manifest",
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -85,6 +87,67 @@ pub struct Blob {
     #[serde(with = "crate::protocol::b64::serde_bytes")]
     #[schemars(with = "String")]
     pub data: Vec<u8>,
+}
+
+/// *(v0.2, D9, AEVC-XCH-0005)* Ordered chunk list of one large content. Chunk *i* is the
+/// `blob` covering bytes `[i·chunk_size, min((i+1)·chunk_size, total_length))`; the manifest's
+/// object digest is its identity, `content_digest` is the SHA-256 of the reassembled bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BlobManifest {
+    pub total_length: u64,
+    pub chunk_size: u32,
+    pub chunks: Vec<Digest>,
+    pub content_digest: Digest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_type: Option<String>,
+}
+
+/// Media type under which a verifier receives a `blob_manifest` evidence payload (its canonical
+/// bytes) instead of the content (AEVC-XCH-0009).
+pub const BLOB_MANIFEST_MEDIA_TYPE: &str = "application/vnd.openaevc.blob-manifest+cbor";
+
+impl BlobManifest {
+    pub const MIN_CHUNK_SIZE: u32 = 65_536;
+    pub const MAX_CHUNK_SIZE: u32 = 4_194_304;
+    pub const MAX_CHUNKS: usize = 65_536;
+
+    /// Structural bounds (AEVC-XCH-0005). Nothing here allocates in proportion to the claimed
+    /// sizes; `total_length ≤ chunk_size × 65 536` follows from the chunk-count checks. The
+    /// runtime's configured maximum is checked at admission.
+    pub fn validate(&self) -> Result<(), crate::protocol::ProtocolError> {
+        let bad = |m: String| Err(crate::protocol::err::invalid(format!("blob_manifest: {m}")));
+        if !(Self::MIN_CHUNK_SIZE..=Self::MAX_CHUNK_SIZE).contains(&self.chunk_size) {
+            return bad(format!(
+                "chunk_size {} is outside {}..={}",
+                self.chunk_size,
+                Self::MIN_CHUNK_SIZE,
+                Self::MAX_CHUNK_SIZE
+            ));
+        }
+        let n = self.chunks.len();
+        if n == 0 || n > Self::MAX_CHUNKS {
+            return bad(format!("{n} chunks; 1..={} allowed", Self::MAX_CHUNKS));
+        }
+        let expected = self.total_length.div_ceil(u64::from(self.chunk_size));
+        if expected != n as u64 {
+            return bad(format!(
+                "{n} chunks, but total_length {} at chunk_size {} needs {expected}",
+                self.total_length, self.chunk_size
+            ));
+        }
+        Ok(())
+    }
+
+    /// Byte length of chunk `i` (the last one may be short).
+    pub fn chunk_len(&self, i: usize) -> u64 {
+        let cs = u64::from(self.chunk_size);
+        if i + 1 == self.chunks.len() {
+            self.total_length - cs * i as u64
+        } else {
+            cs
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -156,6 +219,20 @@ pub struct Evidence {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extension: Option<ExtensionRef>,
     pub created_at: Timestamp,
+    /// *(v0.2)* How the runtime obtained the evidence, set by the runtime only
+    /// (AEVC-EVD-0003). Absent on v0.1 objects, which count as `REGISTERED`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<EvidenceOrigin>,
+}
+
+/// Runtime-derived origin of an evidence object (trust classes 2 and 3, ADR 0023).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum EvidenceOrigin {
+    /// Attached by a verifier during an invocation this runtime made.
+    HostInvocation,
+    /// Registered by a principal (`RegisterEvidence`); its `extension` field is a claim.
+    Registered,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -214,6 +291,107 @@ pub struct RunProvenance {
     pub caller: PrincipalId,
     pub request_id: RequestId,
     pub runtime_instance: RuntimeInstanceId,
+    /// v0.2 invocation record (AEVC-EXT-0014): absent on v0.1 results.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invocation: Option<InvocationProvenance>,
+}
+
+/// What the host actually ran for one extension invocation (AEVC-EXT-0013/0014).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InvocationProvenance {
+    pub invocation_id: String,
+    pub contract: crate::protocol::ProtocolVersion,
+    pub manifest_digest: Digest,
+    pub artifact_digest: Digest,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub granted_capabilities: Vec<crate::protocol::HostCapability>,
+    pub side_effect_class: crate::protocol::SideEffectClass,
+    /// Effective runner (`unconfined-native`, `linux-bwrap`).
+    pub runner: String,
+    pub attempt: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rerun_of: Option<String>,
+    /// Contract-0.1 extensions are labelled as giving weaker guarantees.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub legacy_contract_0_1: bool,
+}
+
+/// One recorded host call of a contract-0.2 `apply_effect` (AEVC-EXT-0013).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TranscriptEntry {
+    pub seq: u32,
+    /// `resource.read`, `clock.read`, `entropy.read`, `config.resolve`, `log`, ...
+    pub call: String,
+    pub request: Value,
+    pub response: Value,
+    /// `PUBLIC`, `NONCE` or `RESOURCE` (readable only with the resource's read authority).
+    pub confidentiality: String,
+}
+
+/// Ordered record of every host call one contract-0.2 `apply_effect` made; replaying it
+/// reproduces the outcome (AEVC-EXT-0013).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HostCallTranscript {
+    pub effect_proposal_digest: Digest,
+    pub execution: ExecutionId,
+    pub invocation_id: String,
+    pub extension_manifest_digest: Digest,
+    pub artifact_digest: Digest,
+    pub contract_version: crate::protocol::ProtocolVersion,
+    pub entry_count: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entries: Vec<TranscriptEntry>,
+}
+
+/// Transcript limits (AEVC-EXT-0013).
+pub const MAX_TRANSCRIPT_ENTRIES: usize = 1024;
+pub const MAX_TRANSCRIPT_ENTROPY: usize = 4096;
+pub const MAX_TRANSCRIPT_BYTES: usize = 256 * 1024;
+
+impl HostCallTranscript {
+    /// Structural validity: `entry_count` matches, `seq` is 0.. without gaps, limits hold.
+    pub fn validate(&self) -> Result<(), crate::protocol::ProtocolError> {
+        let bad = |m: &str| crate::protocol::err::invalid(format!("host_call_transcript: {m}"));
+        if self.entries.len() != self.entry_count as usize {
+            return Err(bad("entry_count does not match the entries"));
+        }
+        if self.entries.len() > MAX_TRANSCRIPT_ENTRIES {
+            return Err(bad("too many entries"));
+        }
+        if self
+            .entries
+            .iter()
+            .enumerate()
+            .any(|(i, e)| e.seq as usize != i)
+        {
+            return Err(bad("entries must be numbered 0.. without gaps"));
+        }
+        if !self
+            .entries
+            .iter()
+            .all(|e| matches!(e.confidentiality.as_str(), "PUBLIC" | "NONCE" | "RESOURCE"))
+        {
+            return Err(bad("unknown confidentiality class"));
+        }
+        Ok(())
+    }
+
+    /// Content blobs the transcript references, with the resource each one is the content of.
+    pub fn content_refs(&self) -> Vec<(ResourceRef, Digest)> {
+        self.entries
+            .iter()
+            .filter(|e| e.call == "resource.read")
+            .filter_map(|e| {
+                let r: ResourceRef =
+                    serde_json::from_value(e.request.get("resource_ref")?.clone()).ok()?;
+                let d: Digest = e.response.get("content")?.as_str()?.parse().ok()?;
+                Some((r, d))
+            })
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -238,6 +416,12 @@ pub struct VerificationResult {
     pub started_at: Timestamp,
     pub finished_at: Timestamp,
     pub provenance: RunProvenance,
+    /// v0.2: the remediation-subject digest the verifier echoed (AEVC-LIFE-0010).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remediation_subject: Option<Digest>,
+    /// *(v0.2, AEVC-VRF-0007)* The Baseline context of the subject; absent on v0.1 subjects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_context: Option<crate::protocol::BaselineContext>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -262,6 +446,9 @@ pub struct EvaluationResult {
     pub started_at: Timestamp,
     pub finished_at: Timestamp,
     pub provenance: RunProvenance,
+    /// *(v0.2, AEVC-VRF-0007)* The Baseline context of the subject; absent on v0.1 subjects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_context: Option<crate::protocol::BaselineContext>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -292,6 +479,9 @@ pub struct PolicyDecision {
     pub outcome: DecisionOutcome,
     pub rules: Vec<RuleResult>,
     pub evaluated_at: Timestamp,
+    /// *(v0.2, AEVC-VRF-0007)* The Baseline context of the subject; absent on v0.1 subjects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_context: Option<crate::protocol::BaselineContext>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -347,6 +537,10 @@ pub struct PromotedPack {
     pub metadata: Metadata,
     /// Digest of the canonical list of the candidate effects' provenance records.
     pub provenance_root: Digest,
+    /// *(v0.2, AEVC-VRF-0007)* The Baseline context the pack was verified and accepted
+    /// against; absent on v0.1 subjects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_context: Option<crate::protocol::BaselineContext>,
 }
 
 #[derive(
@@ -431,14 +625,14 @@ mod tests {
             json!("promoted_pack")
         );
         assert_eq!(ObjectKind::JournalCheckpoint.as_str(), "journal_checkpoint");
-        assert_eq!(ObjectKind::ALL.len(), 16);
+        assert_eq!(ObjectKind::ALL.len(), 18);
     }
 
     #[test]
     fn envelope_omits_empty_signatures_and_id() {
         let env = ObjectEnvelope {
             kind: ObjectKind::Blob,
-            protocol_version: crate::protocol::PROTOCOL_VERSION,
+            protocol_version: crate::protocol::PROTOCOL_0_1,
             namespace: "ns_agjdus24nvyadaareizuivlgo4".parse().unwrap(),
             id: None,
             created_seq: 1,

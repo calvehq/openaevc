@@ -1,0 +1,27 @@
+seed 0x5eed0004
+step 23: Start P0 eg=2: model expects Forbidden, runtime answered InvalidTransition: executions require an OPEN pack (pack is SEALED)
+
+   0 a0 Create                       want Forbidden              got Forbidden
+   1 a2 Create                       want Forbidden              got Forbidden
+   2 a2 Create                       want Forbidden              got Forbidden
+   3    Advance 12000 ms
+   4 a1 Create                       want Forbidden              got Forbidden
+   5 a1 Create                       want Forbidden              got Forbidden
+   6 a2 Create                       want Forbidden              got Forbidden
+   7 a0 Gate kv.expect=PASS          want OK                     got OK
+   8 a1 Delegate a0/G0 -> p4 ["changepack.*", "execution.start", "execution.cancel", "namespace.read", "object.read", "verification.run", "baseline.create", "evidence.append", "grant.issue", "grant.revoke"] d=0 ttl=3600001 want OK                     got OK
+   9 a0 Create                       want Forbidden              got Forbidden
+  10 a2 Create                       want Forbidden              got Forbidden
+  11 a1 Create                       want OK                     got OK
+  12 a1 Promote P0 g=1               want NotQualified           got NotQualified
+  13 a2 Promote P0 g=1               want Forbidden              got Forbidden
+  14 a1 AddWork P0 eg=1              want OK                     got OK
+  15 a0 Reopen P0 eg=2               want Forbidden              got Forbidden
+  16 a1 Seal P0 eg=2                 want OK                     got OK
+  17 a0 Abandon P0 eg=2              want Forbidden              got Forbidden
+  18 a0 Reopen P0 eg=3               want Forbidden              got Forbidden
+  19 a2 Abandon P0 eg=2              want Forbidden              got Forbidden
+  20 a2 AddWork P0 eg=1              want Forbidden              got Forbidden
+  21 a2 Promote P0 g=2               want Forbidden              got Forbidden
+  22 replay of an accepted envelope
+  23 a1 Start P0 eg=2                want Forbidden              got InvalidTransition

@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# Native Linux qualification profile (M11 step 7i, phase 5). Run on a dedicated non-WSL Linux
+# host (ADR 0029 reference environment: x86-64, >= 4 dedicated cores, 16 GiB RAM, local
+# NVMe/ext4) with nothing else running. Usage:
+#
+#   tooling/qualification/native-linux.sh <commit> [work-dir]
+#
+# From a fresh clone of <commit>, with its own target directory, it records the environment, then
+# runs each stage once, sequentially, with no retry, while sampling I/O, memory and CPU pressure
+# (1 s) and fsync latency on the work directory's filesystem (one 4 KiB write + fsync per second):
+#
+#   env         OS, kernel, filesystem and mount options, CPU, memory, disk, toolchains, allocator
+#   workspace   cargo test --workspace --all-features --no-fail-fast
+#   conf-local  FULL conformance in-process
+#   conf-remote FULL conformance against the daemon, with crash/restart
+#   frozen-v01  MA-28 frozen v0.1.0 SDKs, frozen v0.1.0 and v0.1.2 conformance suites, Scenario T
+#               for the v0.1.0, v0.1.1 and v0.1.2 daemons (needs those three tags and bubblewrap)
+#   k-24        Scenario K, 24 MiB (remote, peak RSS growth bound 160 MiB)
+#   k-300       Scenario K, 300 MiB profile (remote, then in-process SQLite)
+#   crash       the daemon crash-boundary tests (feature fault-injection)
+#   startup     ADR 0029 startup budget, release build (1k, 10k, 100k packs)
+#   sdk         TypeScript, Python and Go SDK tests (needs node 22, python 3.12, go 1.24)
+#   coverage    requirement coverage and release markers
+#   checks      fmt, clippy (all features, -D warnings), schema/SDK/fixture generators --check
+#   msrv        cargo +1.89 check (needs toolchain 1.89)
+#   audit       cargo deny check (needs cargo-deny)
+#
+# Nothing here changes leases, deadlines, retries or acceptance criteria. Each stage writes
+# <work>/out/<stage>.txt; SUMMARY.txt lists, per stage, rc, passed, failed and ignored counts and
+# the exact failed and ignored test names. Keep <work>/out with the release evidence.
+set -uo pipefail
+commit=${1:?commit required}
+work=${2:-$HOME/.cache/openaevc-qualification-$commit}
+repo=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
+rm -rf "$work"; mkdir -p "$work/out"
+out=$work/out
+git clone -q "$repo" "$work/clone" && git -C "$work/clone" checkout -q "$commit" || exit 2
+cd "$work/clone"
+export CARGO_TARGET_DIR=$work/target OPENAEVC_DAEMON_LOG_DIR=$out/daemon
+
+overlap=$(pgrep -a -f 'cargo (test|build)|rustc' | grep -v "$work" || true)
+{
+  echo "commit $(git rev-parse HEAD) tree $(git rev-parse 'HEAD^{tree}') start $(date -u +%FT%TZ)"
+  echo "== overlapping cargo/rustc processes at start (must be empty)"; echo "${overlap:-none}"
+  echo "== os"; uname -a; cat /etc/os-release 2>/dev/null | head -4
+  grep -qi microsoft /proc/version && echo "WARNING: WSL kernel; not a reference environment"
+  echo "== filesystem of the work directory"; df -hT "$work"; findmnt -T "$work" -o TARGET,SOURCE,FSTYPE,OPTIONS
+  echo "== cpu"; lscpu | grep -E 'Model name|^CPU\(s\)|Thread|Core|Socket|MHz' ; nproc
+  echo "== memory"; free -h
+  echo "== disks"; lsblk -o NAME,MODEL,ROTA,SIZE,TYPE,MOUNTPOINT 2>/dev/null
+  echo "== toolchain"; rustc -V; cargo -V; python3 -V; node -v; go version; command -v bwrap || echo "bwrap missing"
+  # No crate sets a #[global_allocator]: the daemon uses the C library's malloc.
+  echo "== allocator (system malloc)"; ldd --version 2>&1 | head -1
+  echo "== pressure at start"; for r in io memory cpu; do echo "$r $(head -1 /proc/pressure/$r 2>/dev/null)"; done
+} > "$out/env.txt" 2>&1
+[ -n "$overlap" ] && echo "overlapping jobs found; see env.txt" >&2
+
+( while :; do echo "$(date +%s%3N) io $(head -1 /proc/pressure/io) | mem $(head -1 /proc/pressure/memory) | cpu $(head -1 /proc/pressure/cpu)"; sleep 1; done ) > "$out/psi.txt" 2>/dev/null &
+sampler=$!
+python3 -c '
+import os,time,sys
+p=sys.argv[1]
+while True:
+    t=time.time(); fd=os.open(p,os.O_WRONLY|os.O_CREAT,0o600); os.write(fd,b"x"*4096); os.fsync(fd); os.close(fd)
+    print(int(t*1000), round((time.time()-t)*1000,1), flush=True); time.sleep(1)
+' "$work/fsync-probe.bin" > "$out/fsync.txt" &
+probe=$!
+trap 'kill $sampler $probe 2>/dev/null' EXIT
+
+stage() {  # stage <name> <env assignments...> -- <command...>
+  local name=$1; shift
+  local envs=(); while [ "$1" != "--" ]; do envs+=("$1"); shift; done; shift
+  echo "== $name start $(date -u +%FT%TZ): ${envs[*]} $*" | tee "$out/$name.txt"
+  env "${envs[@]}" "$@" >> "$out/$name.txt" 2>&1
+  local rc=$?
+  echo "== $name end $(date -u +%FT%TZ) rc $rc" | tee -a "$out/$name.txt"
+}
+
+remote=(cargo test -p openaevcd --all-features --test scenario_k -- --exact scenario_k_daemon_passes_full_conformance_remotely --nocapture)
+cargo build --workspace --all-features --tests > "$out/build.txt" 2>&1 || echo "build failed" >&2
+stage workspace -- cargo test --workspace --all-features --no-fail-fast
+stage conf-local -- cargo test -p openaevc-conformance --all-features --test in_process -- --nocapture
+stage conf-remote -- "${remote[@]}"
+stage frozen-v01 -- cargo test -p openaevcd --all-features --test compat_v01_clients -- --nocapture
+stage k-24 CONFORMANCE_FILTER=scenario.k -- "${remote[@]}"
+stage k-300 CONFORMANCE_FILTER=scenario.k OPENAEVC_SCENARIO_K_BYTES=314572800 -- "${remote[@]}"
+stage k-300-local OPENAEVC_SCENARIO_K_BYTES=314572800 -- cargo test -p openaevc-testkit --all-features --test scenarios -- --ignored --exact k::large_300_mib --nocapture
+stage crash -- cargo test -p openaevcd --all-features --test crash_boundaries
+stage startup BENCH_SCALES=1000,10000,100000 BENCH_OUT=$out/startup.jsonl -- cargo test --release -p openaevc-testkit --all-features --test bench_startup -- --ignored --nocapture
+stage sdk -- bash -c 'set -e; (cd sdk/typescript && npm ci && npm run typecheck && npm test && npm run build); (cd sdk/python && python3 -m unittest discover -s tests -p "test_*.py"); (cd sdk/go && go vet ./... && go test ./...)'
+stage coverage -- bash -c 'python3 tooling/release-check/coverage.py && python3 tooling/release-check/check.py --markers'
+stage checks -- bash -c 'set -e; cargo fmt --all --check; cargo clippy --workspace --all-targets --all-features --locked -- -D warnings; cargo run -q --locked -p generate-schemas -- --check; cargo run -q --locked -p generate-sdks -- --check; cargo run -q --locked -p fixture-builder -- --check'
+stage docs RUSTDOCFLAGS=-Dwarnings -- bash -c 'set -e; cargo doc --workspace --no-deps --locked; cargo doc -p openaevc --no-default-features --no-deps --locked'
+stage msrv -- cargo +1.89 check --workspace --locked
+# cargo-deny (advisories, licenses, bans, sources) as in .github/workflows/security.yml; a missing tool is a failed stage, not a skip.
+stage audit -- cargo deny --locked check
+
+kill $sampler $probe 2>/dev/null
+{
+  echo "commit $(git rev-parse HEAD) end $(date -u +%FT%TZ)"
+  for f in workspace conf-local conf-remote frozen-v01 k-24 k-300 k-300-local crash startup sdk coverage checks msrv audit; do
+    t=$out/$f.txt
+    rc=$(grep -oE "^== $f end .* rc [0-9]+" "$t" | awk '{print $NF}')
+    sum() { grep -E '^test result' "$t" | awk -v c="$1" '{s+=$c} END{print s+0}'; }
+    echo "$f rc=$rc passed=$(sum 4) failed=$(sum 6) ignored=$(sum 8)"
+    grep -E '^test .* FAILED$|^FAIL ' "$t" | sort -u | sed 's/^/  failed: /'
+    grep -E '^test .* ignored' "$t" | sort -u | sed 's/^/  ignored: /'
+  done
+  echo "psi io avg10 peak $(grep -oE 'io some avg10=[0-9.]+' "$out/psi.txt" | cut -d= -f2 | sort -n | tail -1)"
+  echo "fsync max ms $(awk '{print $2}' "$out/fsync.txt" | sort -n | tail -1) median ms $(awk '{print $2}' "$out/fsync.txt" | sort -n | awk '{a[NR]=$1} END{print a[int((NR+1)/2)]}')"
+  echo "executables:"; sha256sum "$CARGO_TARGET_DIR"/debug/openaevcd "$CARGO_TARGET_DIR"/debug/openaevc-ext-* "$CARGO_TARGET_DIR"/debug/conformance-fixture-* 2>/dev/null
+} > "$out/SUMMARY.txt"
+cat "$out/SUMMARY.txt"

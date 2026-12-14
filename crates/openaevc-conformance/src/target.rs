@@ -23,6 +23,72 @@ pub enum Client {
     Remote(RemoteClient),
 }
 
+/// A record of client calls and their outcomes with identifiers and times removed (Scenario L).
+pub type Trace = Arc<std::sync::Mutex<Vec<Value>>>;
+
+tokio::task_local! {
+    static TRACE: Trace;
+}
+
+/// Runs `f` with every [`Client`] call it makes recorded into `trace`, normalized so runs
+/// against different implementations compare equal when they behave identically: commands
+/// record the receipt's state, generation, which results are present and how many events were
+/// journaled; errors record every field except the message and object identifiers; listings of
+/// events record their kinds, and pack reads their state and generation.
+pub async fn traced<F: std::future::Future>(trace: Trace, f: F) -> F::Output {
+    TRACE.scope(trace, f).await
+}
+
+fn record(entry: impl FnOnce() -> Value) {
+    let _ = TRACE.try_with(|t| t.lock().unwrap_or_else(|e| e.into_inner()).push(entry()));
+}
+
+fn error_trace(e: &ProtocolError) -> Value {
+    serde_json::json!({
+        "code": e.code,
+        "category": e.category,
+        "retryable": e.retryable,
+        "object_ids": e.object_ids.len(),
+        "expected_generation": e.expected_generation,
+        "actual_generation": e.actual_generation,
+        "missing_action": e.missing_action,
+        "transition": e.transition,
+        "extension_error": e.extension_error.as_ref().map(|x| serde_json::json!([x.extension_id, x.code])),
+    })
+}
+
+fn command_trace(name: &str, r: &Result<CommandReceipt, ProtocolError>) -> Value {
+    match r {
+        Ok(r) => serde_json::json!({"command": name, "ok": {
+            "state": r.result.state,
+            "generation": r.result.generation,
+            "id": r.result.id.is_some(),
+            "ids": r.result.ids.len(),
+            "digest": r.result.digest.is_some(),
+            "digests": r.result.digests.len(),
+            "lease": r.result.lease.is_some(),
+            "events": r.last_seq.saturating_sub(r.first_seq),
+        }}),
+        Err(e) => serde_json::json!({"command": name, "error": error_trace(e)}),
+    }
+}
+
+fn query_trace(name: &str, r: &Result<Value, ProtocolError>) -> Value {
+    match r {
+        Ok(v) => {
+            let detail = if let Some(events) = v["events"].as_array() {
+                serde_json::json!(events.iter().map(|e| e["kind"].clone()).collect::<Vec<_>>())
+            } else if name == "GetChangePack" {
+                serde_json::json!([v["state"], v["generation"]])
+            } else {
+                Value::Null
+            };
+            serde_json::json!({"query": name, "ok": detail})
+        }
+        Err(e) => serde_json::json!({"query": name, "error": error_trace(e)}),
+    }
+}
+
 impl OpenAevcClient for Client {
     fn session(&self) -> &Session {
         match self {
@@ -32,17 +98,23 @@ impl OpenAevcClient for Client {
     }
 
     async fn command(&self, command: Command) -> Result<CommandReceipt, ProtocolError> {
-        match self {
+        let name = command.name();
+        let r = match self {
             Client::Embedded(c) => c.command(command).await,
             Client::Remote(c) => c.command(command).await,
-        }
+        };
+        record(|| command_trace(name, &r));
+        r
     }
 
     async fn query(&self, query: Query) -> Result<Value, ProtocolError> {
-        match self {
+        let name = query.name();
+        let r = match self {
             Client::Embedded(c) => c.query(query).await,
             Client::Remote(c) => c.query(query).await,
-        }
+        };
+        record(|| query_trace(name, &r));
+        r
     }
 
     async fn subscribe(&self, filter: EventFilter) -> Result<EventStream, ProtocolError> {
@@ -53,10 +125,15 @@ impl OpenAevcClient for Client {
     }
 
     async fn get_object(&self, digest: Digest) -> Result<ImmutableObject, ProtocolError> {
-        match self {
+        let r = match self {
             Client::Embedded(c) => c.get_object(digest).await,
             Client::Remote(c) => c.get_object(digest).await,
-        }
+        };
+        record(|| match &r {
+            Ok(o) => serde_json::json!({"get_object": o.envelope().kind}),
+            Err(e) => serde_json::json!({"get_object": error_trace(e)}),
+        });
+        r
     }
 }
 
@@ -95,6 +172,8 @@ pub struct InProcess {
     pub admin: Arc<SigningKey>,
     pub admin_id: PrincipalId,
     pub extensions: Option<PathBuf>,
+    /// The store is the in-memory store: content lives in this process's memory by design.
+    pub memory_store: bool,
     _data_root: Option<tempfile::TempDir>,
 }
 
@@ -171,6 +250,7 @@ impl Target {
         let t = Self::with_store(store, &Identity::generate(), extensions)?;
         Ok(match t {
             Target::InProcess(p) => Target::InProcess(InProcess {
+                memory_store: !sqlite,
                 _data_root: dir,
                 ..p
             }),
@@ -201,6 +281,7 @@ impl Target {
             admin: id.admin.clone(),
             admin_id: id.admin_id,
             extensions,
+            memory_store: false,
             _data_root: None,
         }))
     }
@@ -267,6 +348,16 @@ impl Target {
         match self {
             Target::InProcess(t) => Ok(t.rt.info()),
             Target::Remote(t) => t.http.info().await,
+        }
+    }
+
+    /// A fresh UUIDv7 ID minted from the target's clock, so a request ID's time agrees with
+    /// `issued_at` (AEVC-AUTH-0008) even after in-process clock jumps.
+    pub fn fresh_id<T: openaevc::core::FromUuid>(&self) -> T {
+        use openaevc::core::IdGeneratorExt;
+        match self {
+            Target::InProcess(t) => UuidV7Ids::new(Arc::new(t.clock.clone())).next(),
+            Target::Remote(_) => crate::ctx::fresh(),
         }
     }
 

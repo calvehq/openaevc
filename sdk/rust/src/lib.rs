@@ -6,6 +6,8 @@
 //! supported consumer boundary; lower crates are implementation crates.
 #![forbid(unsafe_code)]
 
+pub mod chunked;
+
 use std::collections::VecDeque;
 use std::future::Future;
 use std::sync::Arc;
@@ -91,10 +93,19 @@ impl Session {
         self.signer.as_ref()
     }
 
-    /// Builds and signs an envelope for `body`.
+    /// Builds and signs an envelope for `body` at this SDK's protocol version.
     pub fn envelope<T: Serialize>(&self, body: T) -> Result<Envelope<T>> {
+        self.envelope_at(PROTOCOL_VERSION, body)
+    }
+
+    /// Builds and signs an envelope for `body` at a negotiated protocol `version`.
+    pub fn envelope_at<T: Serialize>(
+        &self,
+        version: ProtocolVersion,
+        body: T,
+    ) -> Result<Envelope<T>> {
         let env = Envelope {
-            protocol_version: PROTOCOL_VERSION,
+            protocol_version: version,
             request_id: self.ids.next(),
             namespace: self.namespace,
             caller: self.principal,
@@ -312,10 +323,13 @@ impl RemoteClient {
 
     /// Uploads object bytes (object exchange) outside the signed envelope.
     pub async fn put_object(&self, digest: Digest, bytes: Vec<u8>) -> Result<CommandReceipt> {
-        let env = self.session.envelope(Command::PutImmutableObject {
-            digest,
-            bytes: vec![],
-        })?;
+        let env = self.session.envelope_at(
+            self.version,
+            Command::PutImmutableObject {
+                digest,
+                bytes: vec![],
+            },
+        )?;
         self.http.put_object(&env, bytes).await
     }
 }
@@ -326,15 +340,21 @@ impl OpenAevcClient for RemoteClient {
     }
 
     async fn command(&self, command: Command) -> Result<CommandReceipt> {
-        self.http.command(&self.session.envelope(command)?).await
+        self.http
+            .command(&self.session.envelope_at(self.version, command)?)
+            .await
     }
 
     async fn query(&self, query: Query) -> Result<Value> {
-        self.http.query(&self.session.envelope(query)?).await
+        self.http
+            .query(&self.session.envelope_at(self.version, query)?)
+            .await
     }
 
     async fn subscribe(&self, filter: EventFilter) -> Result<EventStream> {
-        let env = self.session.envelope(events_query(&filter))?;
+        let env = self
+            .session
+            .envelope_at(self.version, events_query(&filter))?;
         let s = self.http.events(&env, &filter.subjects, None).await?;
         Ok(EventStream {
             inner: StreamInner::Remote(s),
@@ -342,7 +362,9 @@ impl OpenAevcClient for RemoteClient {
     }
 
     async fn get_object(&self, digest: Digest) -> Result<ImmutableObject> {
-        let env = self.session.envelope(Query::GetObject { digest })?;
+        let env = self
+            .session
+            .envelope_at(self.version, Query::GetObject { digest })?;
         let bytes = self.http.get_object(&env, digest).await?;
         ImmutableObject::from_bytes(&bytes, Some(digest))
     }
@@ -494,6 +516,7 @@ pub trait TypedClient: OpenAevcClient {
                     execution,
                     lease: id,
                     effect,
+                    idempotency_key: None,
                 })
                 .await?
                 .result
@@ -550,6 +573,7 @@ pub trait TypedClient: OpenAevcClient {
                 verifier,
                 config: Some(config),
                 evidence: vec![],
+                rerun_of: None,
             })
             .await
         }
@@ -619,11 +643,145 @@ pub trait TypedClient: OpenAevcClient {
         }
     }
 
+    fn register_provider(
+        &self,
+        provider: ProviderDescriptor,
+    ) -> impl Future<Output = Result<String>> + Send {
+        async move {
+            let r = self.command(Command::RegisterProvider { provider }).await?;
+            r.result
+                .id
+                .ok_or_else(|| err::internal("provider registration returned no id"))
+        }
+    }
+
+    // v0.2 checkout-free inspection (spec/queries.md, AEVC-LIFE-0011/0012, AEVC-QRY-*).
+
+    fn list_change_packs(
+        &self,
+        state: Option<PackState>,
+        after: Option<String>,
+        limit: Option<u32>,
+    ) -> impl Future<Output = Result<Value>> + Send {
+        self.query(Query::ListChangePacks {
+            state,
+            after,
+            limit,
+            authoritative: None,
+        })
+    }
+
+    fn get_pack_status(&self, pack: PackId) -> impl Future<Output = Result<Value>> + Send {
+        self.query(Query::GetPackStatus { pack })
+    }
+
+    /// AEVC-QRY-0007: name exactly one of `request` (with an optional `caller`), `execution`
+    /// or `invocation`.
+    fn get_operation_status(
+        &self,
+        request: Option<RequestId>,
+        caller: Option<PrincipalId>,
+        execution: Option<ExecutionId>,
+        invocation: Option<String>,
+    ) -> impl Future<Output = Result<Value>> + Send {
+        self.query(Query::GetOperationStatus {
+            request,
+            caller,
+            execution,
+            invocation,
+        })
+    }
+
+    /// AEVC-QRY-0008: one bounded journal page; follow `next` until `complete`.
+    fn list_event_page(
+        &self,
+        after: Sequence,
+        limit: Option<u32>,
+        kinds: Vec<String>,
+    ) -> impl Future<Output = Result<Value>> + Send {
+        self.query(Query::ListEventPage {
+            after,
+            limit,
+            kinds,
+        })
+    }
+
+    /// AEVC-QRY-0010: the results citing an evidence object, within its subject pack.
+    fn list_evidence_references(
+        &self,
+        evidence: Digest,
+        after: Option<u64>,
+        limit: Option<u32>,
+    ) -> impl Future<Output = Result<Value>> + Send {
+        self.query(Query::ListEvidenceReferences {
+            evidence,
+            after,
+            limit,
+        })
+    }
+
+    fn list_pack_results(
+        &self,
+        pack: PackId,
+        result: Option<ResultType>,
+        after: Option<u64>,
+        limit: Option<u32>,
+    ) -> impl Future<Output = Result<Value>> + Send {
+        self.query(Query::ListPackResults {
+            pack,
+            result,
+            generation: None,
+            after,
+            limit,
+        })
+    }
+
+    fn list_generations(
+        &self,
+        pack: PackId,
+        after: Option<u64>,
+        limit: Option<u32>,
+    ) -> impl Future<Output = Result<Value>> + Send {
+        self.query(Query::ListGenerations { pack, after, limit })
+    }
+
+    fn list_receipts(
+        &self,
+        caller: Option<PrincipalId>,
+        after: Option<Digest>,
+        limit: Option<u32>,
+    ) -> impl Future<Output = Result<Value>> + Send {
+        self.query(Query::ListReceipts {
+            caller,
+            after,
+            limit,
+        })
+    }
+
+    fn list_baselines(
+        &self,
+        after: Option<BaselineId>,
+        limit: Option<u32>,
+    ) -> impl Future<Output = Result<Value>> + Send {
+        self.query(Query::ListBaselines { after, limit })
+    }
+
+    fn compare_baselines(
+        &self,
+        a: BaselineId,
+        b: BaselineId,
+    ) -> impl Future<Output = Result<Value>> + Send {
+        self.query(Query::CompareBaselines { a, b })
+    }
+
+    /// Registers an extension. `approve_unconfined` explicitly approves running this pinned
+    /// artifact without OS confinement on hosts whose runner does not confine (AEVC-EXT-0015).
     fn register_extension(
         &self,
         entrypoint: &str,
         artifact_digest: Digest,
         approved: Vec<HostCapability>,
+        approve_unconfined: bool,
     ) -> impl Future<Output = Result<Digest>> + Send {
         let entrypoint = entrypoint.to_owned();
         async move {
@@ -633,6 +791,8 @@ pub trait TypedClient: OpenAevcClient {
                         entrypoint,
                         artifact_digest,
                         approved_host_capabilities: approved,
+                        legacy_external_apply: false,
+                        approve_unconfined,
                     })
                     .await?,
             )

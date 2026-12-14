@@ -207,7 +207,7 @@ impl Ctx {
     ) -> Value {
         let mut v = json!({
             "protocol_version": PROTOCOL_VERSION,
-            "request_id": fresh::<RequestId>(),
+            "request_id": self.target.fresh_id::<RequestId>(),
             "caller": caller,
             "nonce": b64::encode(fresh::<RequestId>().as_bytes()),
             "issued_at": self.target.now(),
@@ -233,12 +233,24 @@ impl Ctx {
         ns: Option<NamespaceId>,
         body: T,
     ) -> Result<Value, String> {
+        self.envelope_value_as(key, caller, ns, None, body)
+    }
+
+    /// [`Self::envelope_value`], with the caller acting as the linked ACTOR principal `act_as`.
+    pub fn envelope_value_as<T: serde::Serialize>(
+        &self,
+        key: &SigningKey,
+        caller: PrincipalId,
+        ns: Option<NamespaceId>,
+        act_as: Option<PrincipalId>,
+        body: T,
+    ) -> Result<Value, String> {
         let env = Envelope {
             protocol_version: PROTOCOL_VERSION,
-            request_id: fresh(),
+            request_id: self.target.fresh_id(),
             namespace: ns,
             caller,
-            act_as: None,
+            act_as,
             nonce: b64::encode(fresh::<RequestId>().as_bytes()),
             issued_at: self.target.now(),
             expires_at: None,
@@ -260,6 +272,7 @@ impl Ctx {
                 &name,
                 openaevc::crypto::sha256(&bytes),
                 vec![HostCapability::ResourceRead],
+                true,
             )
             .await
             .c()?;

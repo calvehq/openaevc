@@ -1,0 +1,42 @@
+seed 0x5eed0003
+step 38: Heartbeat X0 g=2: model expects StaleGeneration, runtime answered OK CommandResult { id: Some("exe_agkb6kl4aby53ixbhfsdm7uk2y"), ids: [], digest: None, digests: [], generation: None, state: Some("RUNNING"), lease: Some(Lease { id: lse_agkb6kl4ab4pdfnzzhwp4s5arq, execution: exe_agkb6kl4aby53ixbhfsdm7uk2y, generation: 2, provider: "org.openaevc.testkit.provider", expires_at: 2025-01-01T00:00:16.003000000Z, heartbeat_interval_ms: 10000 }) }
+
+   0 a0 Create                       want OK                     got OK
+   1 a1 Create                       want OK                     got OK  [crash BeforeSqliteCommit, resent]
+   2 replay of an accepted envelope
+   3 a1 Revoke a2                    want OK                     got OK
+   4 a0 AddWork P1 eg=1              want OK                     got OK
+   5 a0 Start P1 eg=2                want OK                     got OK
+   6 a0 Seal P0 eg=1                 want OK                     got OK  [crash AfterSqliteCommit, resent]
+   7 a0 Submit X0 a=Some("1")        want OK                     got OK
+   8 a2 Qualify P1 g=2               want CapabilityRevoked      got CapabilityRevoked
+   9 a2 AddWork P0 eg=1              want CapabilityRevoked      got CapabilityRevoked
+  10 a0 Submit X0 a=Some("1")        want OK                     got OK
+  11 a2 Qualify P0 g=1               want CapabilityRevoked      got CapabilityRevoked
+  12 a2 Qualify P1 g=2               want CapabilityRevoked      got CapabilityRevoked
+  13 a2 AddWork P0 eg=1              want CapabilityRevoked      got CapabilityRevoked
+  14 a2 AddWork P0 eg=1              want CapabilityRevoked      got CapabilityRevoked
+  15 a2 Seal P1 eg=2                 want CapabilityRevoked      got CapabilityRevoked
+  16 a2 Seal P0 eg=2                 want CapabilityRevoked      got CapabilityRevoked
+  17 a2 Seal P1 eg=2                 want CapabilityRevoked      got CapabilityRevoked
+  18 replay of an accepted envelope
+  19 a1 Qualify P0 g=1               want OK                     got OK
+  20 a0 Heartbeat X0 g=2             want OK                     got OK
+  21 a1 Qualify P0 g=1               want OK                     got OK
+  22 a2 Qualify P1 g=1               want CapabilityRevoked      got CapabilityRevoked
+  23 a2 AddWork P1 eg=2              want CapabilityRevoked      got CapabilityRevoked
+  24    Advance 6003 ms
+  25 a2 Reopen P0 eg=1               want CapabilityRevoked      got CapabilityRevoked
+  26 a1 AddWork P1 eg=2              want OK                     got OK  [crash AfterSqliteCommit, resent]
+  27 a1 Start P1 eg=3                want OK                     got OK
+  28 a1 Submit X1 c=Some("1")        want OK                     got OK
+  29 a1 Complete X1                  want OK                     got OK
+  30 a1 Promote P0 g=1               want OK                     got OK
+  31 a1 Create                       want OK                     got OK
+  32 a2 Qualify P0 g=1               want CapabilityRevoked      got CapabilityRevoked
+  33 a2 Baseline [P0]                want CapabilityRevoked      got CapabilityRevoked
+  34 a0 Submit X0 b=Some("2")        want StaleGeneration        got StaleGeneration
+  35 a2 Seal P0 eg=1                 want CapabilityRevoked      got CapabilityRevoked
+  36 a1 Create                       want OK                     got OK
+  37 a2 AddWork P2 eg=1              want CapabilityRevoked      got CapabilityRevoked
+  38 a0 Heartbeat X0 g=2             want StaleGeneration        got OK

@@ -1,0 +1,54 @@
+seed 0x5eed000d
+step 50: Abandon P0 eg=2: model expects OK, runtime answered StaleGeneration: pack cpk_agkb6kndb5yylmqdcsuf6wocge is at generation 1
+
+   0    Advance 9999 ms
+   1 a1 Create                       want OK                     got OK
+   2 a1 Revoke a0                    want OK                     got OK
+   3 a0 Seal P0 eg=1                 want CapabilityRevoked      got CapabilityRevoked
+   4 a1 Quarantine P0                want OK                     got OK
+   5 a1 Create                       want OK                     got OK
+   6 a0 Qualify P0 g=1               want CapabilityRevoked      got CapabilityRevoked
+   7 a1 AddWork P0 eg=1              want Quarantined            got Quarantined
+   8 a0 Create                       want CapabilityRevoked      got CapabilityRevoked
+   9 a0 AddWork P1 eg=1              want CapabilityRevoked      got CapabilityRevoked
+  10 a1 Create                       want OK                     got OK
+  11 a1 Qualify P2 g=1               want InvalidTransition      got InvalidTransition
+  12 a0 AddWork P2 eg=1              want CapabilityRevoked      got CapabilityRevoked
+  13 a0 AddWork P2 eg=2              want CapabilityRevoked      got CapabilityRevoked
+  14 a1 Depend P1 eg=1 on P1         want DependencyCycle        got DependencyCycle
+  15 a1 AddWork P2 eg=2              want StaleGeneration        got StaleGeneration
+  16 a1 Promote P0 g=1               want Quarantined            got Quarantined
+  17    Advance 9999 ms
+  18 a0 Qualify P0 g=1               want CapabilityRevoked      got CapabilityRevoked
+  19 a1 Seal P0 eg=1                 want Quarantined            got Quarantined
+  20 a1 Depend P0 eg=1 on P0         want Quarantined            got Quarantined
+  21 a1 Promote P0 g=1               want Quarantined            got Quarantined
+  22 a0 Regrant a0                   want OK                     got OK
+  23 a0 Depend P1 eg=2 on P1         want StaleGeneration        got StaleGeneration
+  24    Advance 6003 ms
+  25 a0 AddWork P2 eg=2              want StaleGeneration        got StaleGeneration
+  26 a1 Promote P1 g=2               want NotQualified           got NotQualified
+  27 a1 Promote P0 g=1               want Quarantined            got Quarantined
+  28 a0 Seal P2 eg=1                 want OK                     got OK
+  29 a1 Qualify P2 g=1               want OK                     got OK
+  30 a1 Partial P2 g=1 complete-then-extra want ExtensionFailed        got ExtensionFailed
+  31 a1 AddWork P2 eg=1              want InvalidTransition      got InvalidTransition
+  32 a1 Partial P2 g=1 complete-then-exit want Conflict               got Conflict
+  33 a0 Partial P2 g=1 header rerun  want ExtensionFailed        got ExtensionFailed
+  34 a0 Partial P2 g=1 body          want Conflict               got Conflict
+  35 a0 AddWork P2 eg=1              want InvalidTransition      got InvalidTransition
+  36 a1 Revoke a0                    want OK                     got OK
+  37 a0 AddWork P0 eg=1              want CapabilityRevoked      got CapabilityRevoked
+  38 a1 AddWork P2 eg=1              want InvalidTransition      got InvalidTransition
+  39 a0 AddWork P0 eg=1              want CapabilityRevoked      got CapabilityRevoked
+  40 a1 Partial P2 g=1 complete-then-abort want Conflict               got Conflict
+  41    Advance 3000 ms
+  42 a1 Partial P2 g=1 complete-then-crash rerun want ExtensionFailed        got ExtensionFailed
+  43 a1 Promote P1 g=1               want NotQualified           got NotQualified
+  44 a0 Regrant a0                   want OK                     got OK
+  45 a0 Partial P2 g=1 header        want Conflict               got Conflict
+  46 a0 Partial P2 g=1 header rerun  want ExtensionFailed        got ExtensionFailed
+  47 a0 Seal P0 eg=1                 want Quarantined            got Quarantined
+  48 a1 Promote P1 g=1               want NotQualified           got NotQualified
+  49 a1 Seal P0 eg=1                 want Quarantined            got Quarantined
+  50 a1 Abandon P0 eg=2              want OK                     got StaleGeneration

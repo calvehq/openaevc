@@ -167,6 +167,8 @@ fn command_samples(
             entrypoint: "x".into(),
             artifact_digest: d,
             approved_host_capabilities: vec![],
+            legacy_external_apply: false,
+            approve_unconfined: true,
         },
         Command::UnregisterExtension {
             extension: "org.x.y".into(),
@@ -228,6 +230,7 @@ fn command_samples(
         Command::ReopenChangePack {
             pack,
             expected_generation: 1,
+            baseline_context: None,
         },
         Command::AbandonChangePack {
             pack,
@@ -254,6 +257,7 @@ fn command_samples(
             execution: exe,
             lease,
             effect: kv_set("a", "b"),
+            idempotency_key: None,
         },
         Command::AppendObservation {
             execution: exe,
@@ -263,6 +267,7 @@ fn command_samples(
             blob: None,
             related_resources: vec![],
             related_effects: vec![],
+            blob_ref: None,
         },
         Command::CompleteExecution {
             execution: exe,
@@ -285,6 +290,7 @@ fn command_samples(
             schema: None,
             sources: vec![],
             extension: None,
+            payload_ref: None,
         },
         Command::RunVerification {
             pack,
@@ -292,6 +298,7 @@ fn command_samples(
             verifier: "org.x.v".into(),
             config: None,
             evidence: vec![],
+            rerun_of: None,
         },
         Command::RunEvaluation {
             pack,
@@ -318,6 +325,25 @@ fn command_samples(
             digest: d,
             bytes: vec![0],
         },
+        Command::PutImmutableObjects {
+            objects: vec![ObjectUpload {
+                digest: d,
+                bytes: vec![0],
+            }],
+        },
+        Command::BeginUpload {
+            manifest: ObjectUpload {
+                digest: d,
+                bytes: vec![0],
+            },
+        },
+        Command::PutStagedChunk {
+            manifest: d,
+            index: 0,
+            bytes: vec![0],
+        },
+        Command::FinalizeUpload { manifest: d },
+        Command::AbortUpload { manifest: d },
     ];
     if let Some(g) = grant {
         v.push(Command::IssueCapabilityGrant { grant: g });
@@ -353,9 +379,13 @@ fn query_samples(subject: PrincipalId) -> Vec<Query> {
         Query::GetDependencyClosure {
             node: NodeRef::Digest(d),
             reverse: false,
+            max_depth: None,
+            limit: None,
         },
         Query::GetAffectedNodes {
             node: NodeRef::Digest(d),
+            max_depth: None,
+            limit: None,
         },
         Query::GetReadyWork { pack: None },
         Query::GetBlockedWork { pack: None },
@@ -363,6 +393,9 @@ fn query_samples(subject: PrincipalId) -> Vec<Query> {
         Query::ListExecutions {
             pack: None,
             state: None,
+            work_unit: None,
+            after: None,
+            limit: None,
         },
         Query::GetEvidence { digest: d },
         Query::GetVerification { digest: d },
@@ -374,9 +407,21 @@ fn query_samples(subject: PrincipalId) -> Vec<Query> {
         },
         Query::GetBaseline { baseline: fresh() },
         Query::ValidateBaseline { digest: d },
-        Query::GetBaselineClosure { baseline: fresh() },
-        Query::GetObjectClosure { digest: d },
-        Query::GetPackClosure { digest: d },
+        Query::GetBaselineClosure {
+            baseline: fresh(),
+            after: None,
+            limit: None,
+        },
+        Query::GetObjectClosure {
+            digest: d,
+            after: None,
+            limit: None,
+        },
+        Query::GetPackClosure {
+            digest: d,
+            after: None,
+            limit: None,
+        },
         Query::GetObject { digest: d },
         Query::HasObject { digests: vec![d] },
         Query::ComputeMissingObjects { digests: vec![d] },
@@ -392,6 +437,62 @@ fn query_samples(subject: PrincipalId) -> Vec<Query> {
         },
         Query::GetJournalCheckpoint {},
         Query::ListExtensions {},
+        Query::GetTranscript { digest: d },
+        Query::GetReceipt { digest: d },
+        Query::ListReceipts {
+            caller: None,
+            after: None,
+            limit: None,
+        },
+        Query::ListManifestChunks {
+            manifest: d,
+            after: None,
+            limit: None,
+        },
+        Query::GetUpload {
+            manifest: d,
+            after: None,
+            limit: None,
+        },
+        Query::ListChangePacks {
+            state: None,
+            after: None,
+            limit: None,
+            authoritative: None,
+        },
+        Query::ListPackResults {
+            pack,
+            result: None,
+            generation: None,
+            after: None,
+            limit: None,
+        },
+        Query::GetPackStatus { pack },
+        Query::ListBaselines {
+            after: None,
+            limit: None,
+        },
+        Query::CompareBaselines {
+            a: fresh(),
+            b: fresh(),
+        },
+        Query::GetProjectionHealth {},
+        Query::GetOperationStatus {
+            request: Some(fresh()),
+            caller: None,
+            execution: None,
+            invocation: None,
+        },
+        Query::ListEventPage {
+            after: 0,
+            limit: None,
+            kinds: vec![],
+        },
+        Query::ListEvidenceReferences {
+            evidence: d,
+            after: None,
+            limit: None,
+        },
     ]
 }
 
@@ -533,6 +634,11 @@ pub async fn constraints(cx: &Ctx) -> CaseResult {
     let mut body = cx.grant_body(ns.id, ns.root_id, m.id, &["changepack.create"], None, 0);
     body.constraints
         .insert("org.example.max-effects".into(), json!(1));
+    expect_code(ns.root.issue_grant(body).await, ErrorCode::InvalidArgument)?;
+    // Reserved for a later protocol version: rejected, never honoured.
+    let mut body = cx.grant_body(ns.id, ns.root_id, m.id, &["changepack.create"], None, 0);
+    body.constraints
+        .insert("aevc.max_operations".into(), json!(1));
     expect_code(ns.root.issue_grant(body).await, ErrorCode::InvalidArgument)?;
     expect_code(
         m.client.create_change_pack(PackSpec::default()).await,
@@ -782,4 +888,204 @@ pub async fn namespaces(cx: &Ctx) -> CaseResult {
         ErrorCode::InvalidArgument,
     )?;
     Ok(())
+}
+
+/// A request ID whose UUIDv7 time is `ms` (random tail from a fresh ID).
+pub(crate) fn request_id_at(ms: i128) -> RequestId {
+    let mut b = *fresh::<RequestId>().as_bytes();
+    let ms = ms.max(0) as u64;
+    b[..6].copy_from_slice(&ms.to_be_bytes()[2..]);
+    RequestId::from_bytes(b).expect("uuidv7")
+}
+
+/// AEVC-AUTH-0006/0008 (D2, D3): request-ID time must agree with `issued_at`; an unrecorded
+/// request ID older than the retention horizon (default 7 days) is refused with
+/// `outcome_unknown`. Where the clock is controllable (in-process), an identical envelope also
+/// replays its receipt after the freshness window has passed.
+pub async fn retention_horizon(cx: &Ctx) -> CaseResult {
+    let ns = cx.namespace().await?;
+    let body = json!({"type": "CreateChangePack", "spec": {}});
+    let now_ms = cx.target.now().unix_nanos() / 1_000_000;
+    let skewed = request_id_at(now_ms - 3_600_000);
+    let v = cx.signed_value(&ns.root_key, ns.root_id, Some(ns.id), body.clone(), |v| {
+        v["request_id"] = json!(skewed)
+    });
+    expect_code(cx.target.command_value(v).await, ErrorCode::ReplayDetected)?;
+    let old = request_id_at(now_ms - 8 * 24 * 3_600_000);
+    let v = cx.signed_value(&ns.root_key, ns.root_id, Some(ns.id), body.clone(), |v| {
+        v["request_id"] = json!(old)
+    });
+    let e = expect_code(cx.target.command_value(v).await, ErrorCode::ReplayDetected)?;
+    ensure(
+        e.outcome_unknown && !e.retryable,
+        "a request ID beyond the horizon reports an unknown, non-retryable outcome",
+    )?;
+    if cx.target.is_remote() {
+        return Ok(());
+    }
+    let t0 = cx.target.now();
+    let first = cx.signed_value(&ns.root_key, ns.root_id, Some(ns.id), body, |_| {});
+    let a = cx.target.command_value(first.clone()).await.c()?;
+    cx.target.advance_past(t0.plus_millis(600_000)).await;
+    let b = cx.target.command_value(first).await.c()?;
+    ensure(
+        a == b,
+        "an identical envelope within the horizon returns its receipt",
+    )
+}
+
+/// AEVC-CAP-0009 (D8): an `aevc.packs` grant authorizes only pack-addressed checks on its packs,
+/// never a check without a pack; malformed sets are rejected.
+pub async fn pack_scope(cx: &Ctx) -> CaseResult {
+    let ns = cx.namespace().await?;
+    let m = cx.member(&ns).await?;
+    let a = ns.root.create_change_pack(PackSpec::default()).await.c()?;
+    let b = ns.root.create_change_pack(PackSpec::default()).await.c()?;
+    let mut bad = cx.grant_body(ns.id, ns.root_id, m.id, &["changepack.abandon"], None, 0);
+    bad.constraints
+        .insert("aevc.packs".into(), json!([a.to_string(), a.to_string()]));
+    expect_code(ns.root.issue_grant(bad).await, ErrorCode::InvalidArgument)?;
+    let mut body = cx.grant_body(
+        ns.id,
+        ns.root_id,
+        m.id,
+        &["changepack.abandon", "changepack.create"],
+        None,
+        0,
+    );
+    body.constraints
+        .insert("aevc.packs".into(), json!([a.to_string()]));
+    ns.root.issue_grant(body).await.c()?;
+    let abandon = |pack: PackId| {
+        let c = &m.client;
+        async move {
+            c.command(Command::AbandonChangePack {
+                pack,
+                expected_generation: 1,
+            })
+            .await
+        }
+    };
+    expect_code(abandon(b).await, ErrorCode::Forbidden)?;
+    expect_code(
+        m.client.create_change_pack(PackSpec::default()).await,
+        ErrorCode::Forbidden,
+    )?;
+    abandon(a).await.c().map(drop)
+}
+
+/// AEVC-AUTH-0009: receipts stay retrievable by digest and listable; other callers' receipts need
+/// `object.read`.
+pub async fn receipts(cx: &Ctx) -> CaseResult {
+    let ns = cx.namespace().await?;
+    let m = cx.member(&ns).await?;
+    cx.grant(&ns, m.id, &["changepack.create", "namespace.read"])
+        .await?;
+    let mine = m
+        .client
+        .command(Command::CreateChangePack {
+            spec: PackSpec::default(),
+        })
+        .await
+        .c()?
+        .receipt;
+    let roots = ns
+        .root
+        .command(Command::CreateChangePack {
+            spec: PackSpec::default(),
+        })
+        .await
+        .c()?
+        .receipt;
+    let r = m
+        .client
+        .query(Query::GetReceipt { digest: mine })
+        .await
+        .c()?;
+    ensure(r["digest"] == json!(mine), "own receipt by digest")?;
+    expect_code(
+        m.client.query(Query::GetReceipt { digest: roots }).await,
+        ErrorCode::Forbidden,
+    )?;
+    let own = m
+        .client
+        .query(Query::ListReceipts {
+            caller: Some(m.id),
+            after: None,
+            limit: None,
+        })
+        .await
+        .c()?;
+    ensure(
+        own["receipts"]
+            .as_array()
+            .is_some_and(|a| a.len() == 1 && a[0]["digest"] == json!(mine)),
+        format!("own receipts listed: {own}"),
+    )?;
+    expect_code(
+        m.client
+            .query(Query::ListReceipts {
+                caller: None,
+                after: None,
+                limit: None,
+            })
+            .await,
+        ErrorCode::Forbidden,
+    )
+    .map(drop)
+}
+
+/// AEVC-POL-0010: policy has no clock: a document naming an `aevc.` (time) fact or a `now`
+/// operator is refused at registration; the same document over a domain fact registers.
+pub async fn no_clock(cx: &Ctx) -> CaseResult {
+    let ns = cx.namespace().await?;
+    for fact in ["aevc.clock.now", "aevc.time.unix_ms"] {
+        let doc: PolicyDocument = serde_json::from_value(json!({"name": "org.x.expiry", "rules": [{"id": "fresh", "expr": {"lt": {"fact": fact, "value": 1}}}]})).map_err(|e| e.to_string())?;
+        expect_code(
+            ns.root
+                .command(Command::RegisterPolicy {
+                    document: doc,
+                    mandatory: false,
+                })
+                .await,
+            ErrorCode::InvalidArgument,
+        )?;
+    }
+    let v = cx.signed_value(&ns.root_key, ns.root_id, Some(ns.id), json!({"type": "RegisterPolicy", "document": {"name": "org.x.expiry", "rules": [{"id": "r", "expr": {"now": {}}}]}}), |_| {});
+    expect_code(cx.target.command_value(v).await, ErrorCode::InvalidArgument)?;
+    let ok: PolicyDocument = serde_json::from_value(json!({"name": "org.x.expiry", "rules": [{"id": "fresh", "expr": {"lt": {"fact": "org.x.age_days", "value": 30}}}]})).map_err(|e| e.to_string())?;
+    ns.root
+        .command(Command::RegisterPolicy {
+            document: ok,
+            mandatory: false,
+        })
+        .await
+        .c()
+        .map(drop)
+}
+
+/// `authority.unknown_constraint_rejected` (AEVC-CAP-0006; O6.d compatibility): the v0.3
+/// operation-count constraint `aevc.max_operations` is unknown to v0.2, so a grant carrying it is
+/// refused at issue with `INVALID_ARGUMENT`, records nothing and authorizes nothing.
+pub async fn unknown_constraint_rejected(cx: &Ctx) -> CaseResult {
+    let ns = cx.namespace().await?;
+    let m = cx.member(&ns).await?;
+    let before = cx.events(&ns.root).await?.len();
+    for (name, value) in [
+        ("aevc.max_operations", json!(10)),
+        ("org.example.region", json!("eu")),
+    ] {
+        let mut body = cx.grant_body(ns.id, ns.root_id, m.id, &["changepack.create"], None, 0);
+        body.constraints.insert(name.into(), value);
+        expect_code(ns.root.issue_grant(body).await, ErrorCode::InvalidArgument)?;
+    }
+    ensure(
+        cx.events(&ns.root).await?.len() == before,
+        "a refused grant records nothing",
+    )?;
+    expect_code(
+        m.client.create_change_pack(PackSpec::default()).await,
+        ErrorCode::Forbidden,
+    )
+    .map(drop)
 }

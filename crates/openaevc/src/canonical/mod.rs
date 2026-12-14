@@ -133,9 +133,20 @@ fn encode_number(n: &Number, out: &mut Vec<u8>) -> Result<(), CanonicalError> {
 
 /// Encodes a JSON-model value as deterministic CBOR.
 pub fn encode(v: &Value) -> Result<Vec<u8>, CanonicalError> {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(max_len(v));
     encode_into(v, &mut out)?;
     Ok(out)
+}
+
+/// An upper bound on the encoded size (each head at its 9-byte maximum), so `encode` allocates
+/// once: growing by doubling holds two multi-MiB buffers at once for a large object.
+fn max_len(v: &Value) -> usize {
+    9 + match v {
+        Value::String(s) => s.len(),
+        Value::Array(items) => items.iter().map(max_len).sum(),
+        Value::Object(map) => map.iter().map(|(k, v)| 9 + k.len() + max_len(v)).sum(),
+        _ => 0,
+    }
 }
 
 struct Decoder<'a> {
@@ -287,7 +298,10 @@ pub fn to_canonical<T: Serialize + ?Sized>(v: &T) -> Result<Vec<u8>, CanonicalEr
 /// reproduce the input exactly, so fields a type would ignore or default can never hide
 /// inside a digest.
 pub fn from_canonical<T: Serialize + DeserializeOwned>(bytes: &[u8]) -> Result<T, CanonicalError> {
-    let v: T = from_value(decode(bytes)?)?;
+    // Comparing with the input bytes is the whole check: `from_value`'s comparison with the
+    // decoded value would repeat it (and copy every large field twice more).
+    let v: T = serde_json::from_value(decode(bytes)?)
+        .map_err(|e| CanonicalError::Schema(e.to_string()))?;
     if to_canonical(&v)? != bytes {
         return Err(CanonicalError::NotCanonical);
     }
@@ -297,9 +311,9 @@ pub fn from_canonical<T: Serialize + DeserializeOwned>(bytes: &[u8]) -> Result<T
 /// Decodes a JSON-model value into a protocol type, requiring that it re-serializes to the
 /// same value (same rule as [`from_canonical`], for JSON transport input).
 pub fn from_value<T: Serialize + DeserializeOwned>(v: Value) -> Result<T, CanonicalError> {
-    let t: T =
-        serde_json::from_value(v.clone()).map_err(|e| CanonicalError::Schema(e.to_string()))?;
-    if encode(&to_value(&t)?)? != encode(&v)? {
+    let want = encode(&v)?;
+    let t: T = serde_json::from_value(v).map_err(|e| CanonicalError::Schema(e.to_string()))?;
+    if encode(&to_value(&t)?)? != want {
         return Err(CanonicalError::NotCanonical);
     }
     Ok(t)

@@ -43,14 +43,15 @@ impl Ctx {
     }
 
     fn env<T: Serialize>(&self, kind: ObjectKind, seq: u64, body: &T) -> ObjectEnvelope {
+        let body = serde_json::to_value(body).unwrap();
         ObjectEnvelope {
             kind,
-            protocol_version: PROTOCOL_VERSION,
+            protocol_version: openaevc::protocol::compat::object_version(kind, &body),
             namespace: self.ns,
             id: None,
             created_seq: seq,
             creator: self.pri,
-            body: serde_json::to_value(body).unwrap(),
+            body,
             signatures: vec![],
         }
     }
@@ -124,6 +125,143 @@ fn values() -> Value {
     json!({"protocol_version": PROTOCOL_VERSION, "valid": valid, "invalid_cbor": invalid_cbor, "invalid_json": invalid_json})
 }
 
+/// Cross-SDK differential corpus (plan §16.3, T-02): seeded random JSON-model values with their
+/// canonical encodings, and mutated encodings labelled valid or invalid by the Rust decoder.
+/// Every SDK must agree with each entry byte for byte (encode) and on acceptance and value
+/// (decode). The seed is recorded so the corpus can be regenerated and extended.
+fn differential() -> Value {
+    const SEED: u64 = 0x7e57_d1ff_0000_0001;
+    struct R(u64);
+    impl R {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+    }
+    const MAX: i64 = 9_007_199_254_740_991;
+    const EDGES: &[i64] = &[
+        0,
+        1,
+        23,
+        24,
+        255,
+        256,
+        65_535,
+        65_536,
+        4_294_967_295,
+        4_294_967_296,
+        MAX,
+        -1,
+        -24,
+        -25,
+        -256,
+        -257,
+        -65_536,
+        -65_537,
+        -4_294_967_296,
+        -4_294_967_297,
+        -MAX,
+    ];
+    const ATOMS: &[&str] = &[
+        "",
+        "a",
+        "b",
+        "aa",
+        "B",
+        "_",
+        "é",
+        "e\u{301}",
+        "✓",
+        "😀",
+        "\u{0}",
+        "\u{7f}",
+        "\u{ffff}",
+        "line\nbreak",
+        "quote\"",
+        "\\",
+        "日本",
+        "z",
+    ];
+    fn text(r: &mut R) -> String {
+        (0..r.below(4))
+            .map(|_| ATOMS[r.below(ATOMS.len())])
+            .collect()
+    }
+    fn value(r: &mut R, depth: u32) -> Value {
+        match r.below(if depth >= 3 { 4 } else { 7 }) {
+            0 => json!(r.below(2) == 0),
+            1 => json!(EDGES[r.below(EDGES.len())]),
+            2 => json!((r.next() % (2 * MAX as u64 + 1)) as i64 - MAX),
+            3 => {
+                let n = if r.below(10) == 0 {
+                    30 + r.below(300)
+                } else {
+                    r.below(4)
+                };
+                json!((0..n)
+                    .map(|_| ATOMS[r.below(ATOMS.len())])
+                    .collect::<String>())
+            }
+            4 | 5 => Value::Object(
+                (0..r.below(5))
+                    .map(|_| (text(r), value(r, depth + 1)))
+                    .collect(),
+            ),
+            _ => Value::Array((0..r.below(5)).map(|_| value(r, depth + 1)).collect()),
+        }
+    }
+    let decode = |b: &[u8]| openaevc::canonical::decode(b).ok();
+    let mut r = R(SEED);
+    let mut values = vec![];
+    let mut encodings = vec![];
+    for _ in 0..300 {
+        let v = value(&mut r, 0);
+        let b = openaevc::canonical::encode(&v).unwrap();
+        values.push(json!({"json": v, "cbor_hex": hex(&b)}));
+        encodings.push(b);
+    }
+    let mut decode_cases = vec![];
+    let mut push = |op: &str, b: Vec<u8>| {
+        let got = decode(&b);
+        // Strict decoding: what decodes re-encodes to exactly the input.
+        if let Some(v) = &got {
+            assert_eq!(openaevc::canonical::encode(v).unwrap(), b, "{op}");
+        }
+        decode_cases.push(match got {
+            Some(v) => json!({"op": op, "cbor_hex": hex(&b), "valid": true, "json": v}),
+            None => json!({"op": op, "cbor_hex": hex(&b), "valid": false}),
+        });
+    };
+    for b in &encodings {
+        // A strict prefix of one CBOR item is never a complete item.
+        push("strict_prefix", b[..r.below(b.len())].to_vec());
+        let mut t = b.clone();
+        t.push(r.next() as u8);
+        push("trailing_byte", t);
+        let mut f = b.clone();
+        let i = r.below(f.len());
+        f[i] ^= 1 << r.below(8);
+        push("bit_flip", f);
+        let mut x = b.clone();
+        let i = r.below(x.len() + 1);
+        x.insert(i, r.next() as u8);
+        push("byte_insert", x);
+    }
+    json!({
+        "protocol_version": PROTOCOL_VERSION,
+        "seed": format!("{SEED:#x}"),
+        "about": "Every SDK must encode each `values[].json` to `cbor_hex` exactly, decode it back to `json`, and agree with each `decode[]` entry: valid entries decode to `json` and re-encode to the same bytes; invalid ones are rejected.",
+        "values": values,
+        "decode": decode_cases,
+    })
+}
+
 fn objects(cx: &Ctx) -> Value {
     let d = |s: &str| openaevc::crypto::sha256(s.as_bytes());
     let pack = PackId::Change(cx.ids.next());
@@ -158,6 +296,8 @@ fn objects(cx: &Ctx) -> Value {
         execution: exe,
         runtime_instance: rti,
         inputs: vec![],
+        host_call_transcript: None,
+        legacy_external_apply: false,
     };
     let blob = Blob {
         media_type: "application/json".into(),
@@ -229,8 +369,9 @@ fn objects(cx: &Ctx) -> Value {
     let manifest = ExtensionManifest {
         id: ext.id.clone(),
         version: "0.1.0".into(),
-        protocol: SUPPORTED_PROTOCOL,
-        contract: SUPPORTED_CONTRACT,
+        // The v0.1 golden manifest stays byte-identical: protocol 0.1 and contract 0.1 only.
+        protocol: VersionRange::new(PROTOCOL_0_1, PROTOCOL_0_1),
+        contract: VersionRange::new(CONTRACT_0_1, CONTRACT_0_1),
         publisher: Some(cx.key.public_key()),
         artifact_digest: d("artifact"),
         resource_kinds: vec![ResourceKindDecl {
@@ -252,6 +393,52 @@ fn objects(cx: &Ctx) -> Value {
             command: "openaevc-ext-reference-kv".into(),
             args: vec![],
         },
+        fact_namespace: None,
+        operations: vec![],
+        verifier_traits: Default::default(),
+    };
+    let mut manifest_0_2 = manifest.clone();
+    manifest_0_2.contract = VersionRange::new(CONTRACT_0_1, CONTRACT_VERSION);
+    manifest_0_2.fact_namespace = Some(ext.id.clone());
+    manifest_0_2.verifier_traits = [(
+        "kv.expect".to_string(),
+        VerifierTraits {
+            remediation_capable: true,
+            side_effect_class: SideEffectClass::None,
+        },
+    )]
+    .into();
+    let transcript = HostCallTranscript {
+        effect_proposal_digest: d("proposal"),
+        execution: exe,
+        invocation_id: "inv_fixture".into(),
+        extension_manifest_digest: d("manifest"),
+        artifact_digest: d("artifact"),
+        contract_version: CONTRACT_VERSION,
+        entry_count: 3,
+        entries: vec![
+            TranscriptEntry {
+                seq: 0,
+                call: "resource.read".into(),
+                request: json!({"resource_ref": resource}),
+                response: json!({"content": d("content")}),
+                confidentiality: "RESOURCE".into(),
+            },
+            TranscriptEntry {
+                seq: 1,
+                call: "clock.now".into(),
+                request: json!({}),
+                response: json!({"value": "2025-01-01T00:00:00.000000000Z"}),
+                confidentiality: "PUBLIC".into(),
+            },
+            TranscriptEntry {
+                seq: 2,
+                call: "entropy.random".into(),
+                request: json!({"len": 4}),
+                response: json!({"bytes": "AAECAw"}),
+                confidentiality: "NONCE".into(),
+            },
+        ],
     };
     let decision = PolicyDecision {
         pack,
@@ -266,11 +453,13 @@ fn objects(cx: &Ctx) -> Value {
             passed: true,
         }],
         evaluated_at: t1,
+        baseline_context: None,
     };
     let run = RunProvenance {
         caller: cx.pri,
         request_id: req,
         runtime_instance: rti,
+        invocation: None,
     };
     let record = PromotionRecord {
         id: cx.ids.next(),
@@ -306,6 +495,7 @@ fn objects(cx: &Ctx) -> Value {
         intent: Some(json!({"org.example.summary": "raise limit"})),
         metadata: BTreeMap::new(),
         provenance_root: d("provenance"),
+        baseline_context: None,
     };
     let (m0, m1) = (d("member-0"), d("member-1"));
     let baseline = Baseline {
@@ -433,6 +623,7 @@ fn objects(cx: &Ctx) -> Value {
                 sources: vec![NodeRef::from(exe)],
                 extension: Some(ext.clone()),
                 created_at: t1,
+                origin: None,
             })
             .unwrap(),
         ),
@@ -458,6 +649,8 @@ fn objects(cx: &Ctx) -> Value {
                 started_at: t0,
                 finished_at: t1,
                 provenance: run.clone(),
+                remediation_subject: None,
+                baseline_context: None,
             })
             .unwrap(),
         ),
@@ -479,6 +672,7 @@ fn objects(cx: &Ctx) -> Value {
                 started_at: t0,
                 finished_at: t1,
                 provenance: run,
+                baseline_context: None,
             })
             .unwrap(),
         ),
@@ -506,6 +700,30 @@ fn objects(cx: &Ctx) -> Value {
             "journal_checkpoint",
             ObjectKind::JournalCheckpoint,
             serde_json::to_value(&checkpoint).unwrap(),
+        ),
+        // v0.2 additions (appended so v0.1 entries keep their bytes).
+        (
+            "host_call_transcript",
+            ObjectKind::HostCallTranscript,
+            serde_json::to_value(&transcript).unwrap(),
+        ),
+        (
+            "extension_manifest_contract_0_2",
+            ObjectKind::ExtensionManifest,
+            serde_json::to_value(&manifest_0_2).unwrap(),
+        ),
+        // D9 (AEVC-XCH-0005): two chunks, the last one byte long.
+        (
+            "blob_manifest",
+            ObjectKind::BlobManifest,
+            serde_json::to_value(&openaevc::protocol::BlobManifest {
+                total_length: 65_537,
+                chunk_size: 65_536,
+                chunks: vec![d("chunk-0"), d("chunk-1")],
+                content_digest: d("content"),
+                media_type: Some("application/octet-stream".into()),
+            })
+            .unwrap(),
         ),
     ];
     let mut valid = Vec::new();
@@ -613,8 +831,9 @@ fn valid_object(name: &str, env: ObjectEnvelope) -> Value {
 
 fn signatures(cx: &Ctx) -> Value {
     let key = SigningKey::from_seed([3; 32]);
+    // A protocol-0.1 request: its golden bytes and signature predate 0.2 and never change.
     let env = CommandEnvelope {
-        protocol_version: PROTOCOL_VERSION,
+        protocol_version: openaevc::protocol::PROTOCOL_0_1,
         request_id: cx.ids.next(),
         namespace: Some(cx.ns),
         caller: cx.pri,
@@ -758,7 +977,7 @@ fn authority(cx: &Ctx) -> Value {
         seq.set(seq.get() + 1);
         let env = ObjectEnvelope {
             kind: ObjectKind::CapabilityGrant,
-            protocol_version: PROTOCOL_VERSION,
+            protocol_version: openaevc::protocol::PROTOCOL_0_1,
             namespace: cx.ns,
             id: Some(g.body.id.to_string()),
             created_seq: seq.get(),
@@ -871,16 +1090,67 @@ fn authority(cx: &Ctx) -> Value {
     })
 }
 
+/// Cross-SDK golden for the chunked-upload helpers (AEVC-XCH-0005): every SDK must build these
+/// exact chunk and manifest digests from the content `byte i = (i * 7 + 3) mod 256`, with
+/// client-built objects at `created_seq` 0.
+fn chunked(cx: &Ctx) -> Value {
+    const CS: usize = 65_536;
+    let total = 2 * CS + 3;
+    let data: Vec<u8> = (0..total).map(|i| ((i * 7 + 3) % 256) as u8).collect();
+    let build = |kind: ObjectKind, body: Value| {
+        ImmutableObject::build(ObjectEnvelope {
+            kind,
+            protocol_version: openaevc::protocol::compat::object_version(kind, &body),
+            namespace: cx.ns,
+            id: None,
+            created_seq: 0,
+            creator: cx.pri,
+            body,
+            signatures: vec![],
+        })
+        .unwrap()
+        .digest()
+    };
+    let chunks: Vec<Digest> = data
+        .chunks(CS)
+        .map(|d| {
+            build(
+                ObjectKind::Blob,
+                json!({"media_type": "application/octet-stream", "data": openaevc::protocol::b64::encode(d)}),
+            )
+        })
+        .collect();
+    let content = openaevc::crypto::sha256(&data);
+    let manifest = build(
+        ObjectKind::BlobManifest,
+        json!({"total_length": total, "chunk_size": CS, "chunks": chunks,
+               "content_digest": content, "media_type": "application/x-golden"}),
+    );
+    json!({
+        "description": "content byte i = (i * 7 + 3) mod 256; chunks are blob objects (media type application/octet-stream) and the manifest is a blob_manifest, all with created_seq 0",
+        "namespace": cx.ns,
+        "creator": cx.pri,
+        "total_length": total,
+        "chunk_size": CS,
+        "media_type": "application/x-golden",
+        "chunks": chunks,
+        "content_digest": content,
+        "manifest": manifest,
+    })
+}
+
 fn main() {
     let check = std::env::args().any(|a| a == "--check");
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/canonical");
     let cx = Ctx::new();
     let files = [
         ("values.json", values()),
+        ("differential.json", differential()),
         ("objects.json", objects(&cx)),
         ("signatures.json", signatures(&cx)),
         ("identifiers.json", identifiers(&cx)),
         ("../authority/matrix.json", authority(&cx)),
+        ("chunked.json", chunked(&cx)),
     ];
     let mut stale = false;
     for (name, v) in files {

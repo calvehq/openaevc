@@ -12,7 +12,7 @@ publish = false
 workspace = true
 
 [dependencies]
-openaevc = { workspace = true, features = ["transport"] }
+openaevc = { workspace = true, features = ["transport", "wasm"] }
 serde.workspace = true
 serde_json.workspace = true
 clap.workspace = true
@@ -24,8 +24,17 @@ rustls-pki-types.workspace = true
 rustls.workspace = true
 tokio-rustls.workspace = true
 
+[features]
+# Step 7i crash-boundary tests only: `OPENAEVCD_TEST_ABORT_AT` aborts the process at a store
+# commit stage. Never enabled in release builds; without it the variable is ignored.
+fault-injection = ["openaevc/fault-injection"]
+
+[[test]]
+name = "crash_boundaries"
+required-features = ["fault-injection"]
+
 [dev-dependencies]
-openaevc-conformance.workspace = true
+openaevc-conformance = { workspace = true, features = ["fault-injection"] }
 tempfile.workspace = true
 openaevc-testkit.workspace = true
 openaevc-sdk.workspace = true

@@ -1,0 +1,16 @@
+seed 0x5eed0001
+step 12: Abandon P0 eg=1: model expects OK, runtime answered StaleGeneration: pack cpk_agkb6kl4ab6g3cpzuu7izz3bjm is at generation 2
+
+   0 a0 Create                       want OK                     got OK
+   1 a0 AddWork P0 eg=2              want StaleGeneration        got StaleGeneration
+   2    Advance 3000 ms
+   3 a0 AddWork P0 eg=2              want StaleGeneration        got StaleGeneration
+   4 a0 Reopen P0 eg=1               want InvalidTransition      got InvalidTransition
+   5    Advance 12000 ms
+   6 a1 Seal P0 eg=1                 want OK                     got OK
+   7 a0 Promote P0 g=1               want NotQualified           got NotQualified
+   8    Advance 6003 ms
+   9 a2 Reopen P0 eg=1               want OK                     got OK
+  10 a1 Quarantine P0                want OK                     got OK
+  11 a0 AddWork P0 eg=2              want Quarantined            got Quarantined
+  12 a0 Abandon P0 eg=1              want OK                     got StaleGeneration

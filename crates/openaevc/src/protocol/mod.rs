@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod api;
+pub mod compat;
 pub mod digest;
 pub mod error;
 pub mod extension;
@@ -24,4 +25,6 @@ pub use model::*;
 pub use objects::*;
 pub use policy::*;
 pub use time::{Sequence, Timestamp};
-pub use version::{ProtocolVersion, VersionRange, PROTOCOL_VERSION, SUPPORTED_PROTOCOL};
+pub use version::{
+    ProtocolVersion, VersionRange, PROTOCOL_0_1, PROTOCOL_0_2, PROTOCOL_VERSION, SUPPORTED_PROTOCOL,
+};

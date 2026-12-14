@@ -63,6 +63,9 @@ impl Extension for Counter {
                 command: "openaevc-example-counter-extension".into(),
                 args: vec![],
             },
+            fact_namespace: None,
+            operations: vec![],
+            verifier_traits: Default::default(),
         }
     }
 
@@ -111,6 +114,7 @@ impl Extension for Counter {
                     },
                     findings: vec![],
                     facts,
+                    remediation_subject_digest: None,
                 })
             }
             other => Err(WireError::new("unsupported", other.name())),

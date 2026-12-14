@@ -1,0 +1,106 @@
+//! Writes frozen v0.1.0 data-root fixtures (run only at the v0.1.0 tag):
+//! `OUT=<dir> cargo test -p openaevc-testkit --all-features --test gen_v01_roots -- --ignored`
+
+use std::path::Path;
+use std::sync::Arc;
+
+use openaevc::core::FixedClock;
+use openaevc::protocol::*;
+use openaevc::store::{SqliteOptions, SqliteStore};
+use openaevc_testkit::*;
+use serde_json::json;
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let p = e.path();
+        let name = e.file_name();
+        // The shared-memory index is rebuilt from the WAL by the next opener (as after a crash).
+        if name == "locks" || name == "tmp" || name.to_string_lossy().ends_with("-shm") {
+            continue;
+        }
+        if p.is_dir() {
+            copy_dir(&p, &to.join(name));
+        } else {
+            std::fs::copy(&p, to.join(name)).unwrap();
+        }
+    }
+}
+
+fn populate(root: &Path) -> (Harness, serde_json::Value) {
+    let store = SqliteStore::open(root, SqliteOptions::create()).unwrap();
+    let h = Harness::build(Arc::new(store), FixedClock::new(EPOCH_2025), |_| {});
+    let owner = Identity::from_seed([0x11; 32]);
+    let ns = h.create_namespace(&owner);
+    let member = Identity::from_seed([0x22; 32]);
+    let m = h.client(&owner, ns).cmd(Command::RegisterPrincipal {
+        principal: member.new_principal(),
+    });
+    member.set_id(m.unwrap().result.id.unwrap().parse().unwrap());
+    let kept = h.grant(&owner, ns, &member, &["changepack.create", "namespace.read"]);
+    let revoked = h.grant(&owner, ns, &member, &["changepack.seal"]);
+    h.client(&owner, ns)
+        .cmd(Command::RevokeCapabilityGrant {
+            grant: revoked,
+            reason: Some("fixture".into()),
+        })
+        .unwrap();
+    let open = h.create_pack(&member, ns);
+    let promoted_pack = h.create_pack(&owner, ns);
+    h.seal(&owner, ns, promoted_pack);
+    h.qualify(&owner, ns, promoted_pack);
+    let promoted = h.promote(&owner, ns, promoted_pack).unwrap();
+    let baseline = h.create_baseline(&owner, ns, vec![promoted], vec![]).unwrap();
+    let manifest = json!({
+        "written_by": "openaevc 0.1.0 (5720d3e), rusqlite 0.37",
+        "clock_unix_nanos": EPOCH_2025,
+        "namespace": ns,
+        "owner_seed": "11".repeat(32),
+        "owner": owner.id(),
+        "member_seed": "22".repeat(32),
+        "member": member.id(),
+        "kept_grant": kept,
+        "revoked_grant": revoked,
+        "open_pack": open,
+        "promoted_pack": promoted_pack,
+        "promoted": promoted,
+        "baseline_receipt": baseline.receipt,
+    });
+    (h, manifest)
+}
+
+#[test]
+#[ignore = "fixture generator"]
+fn generate_v01_roots() {
+    let out = std::path::PathBuf::from(std::env::var("OUT").expect("OUT"));
+    // Empty root.
+    let d = tempfile::tempdir().unwrap();
+    drop(SqliteStore::open(d.path(), SqliteOptions::create()).unwrap());
+    copy_dir(d.path(), &out.join("empty"));
+    // Populated, closed cleanly (WAL checkpointed on close).
+    let d = tempfile::tempdir().unwrap();
+    let (h, manifest) = populate(d.path());
+    drop(h);
+    copy_dir(d.path(), &out.join("populated"));
+    std::fs::write(
+        out.join("populated/fixture.json"),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+    // Populated and copied while open: the WAL holds frames not yet checkpointed.
+    let d = tempfile::tempdir().unwrap();
+    let (h, manifest) = populate(d.path());
+    let wal = d.path().join("runtime.sqlite3-wal");
+    assert!(
+        std::fs::metadata(&wal).map(|m| m.len() > 0).unwrap_or(false),
+        "the open root has WAL frames"
+    );
+    copy_dir(d.path(), &out.join("wal"));
+    std::fs::write(
+        out.join("wal/fixture.json"),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+    std::mem::forget(h);
+}

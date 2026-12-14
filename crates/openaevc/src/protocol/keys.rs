@@ -21,6 +21,12 @@ pub mod b64 {
         URL_SAFE_NO_PAD.decode(s)
     }
 
+    /// Length of what `s` decodes to, without decoding it. Exact for any `s` that [`decode`]
+    /// accepts (unpadded: every 4 characters carry 3 bytes, a 2- or 3-character tail 1 or 2).
+    pub fn decoded_len(s: &str) -> usize {
+        s.len() * 3 / 4
+    }
+
     /// Serde adapter for `Vec<u8>` fields.
     pub mod serde_bytes {
         use serde::{Deserialize, Deserializer, Serializer};
@@ -110,6 +116,15 @@ pub struct SignatureEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decoded_len_matches_decoding() {
+        for n in 0..70 {
+            let s = b64::encode(&vec![0xA5; n]);
+            assert_eq!(b64::decoded_len(&s), n);
+            assert_eq!(b64::decode(&s).unwrap().len(), n);
+        }
+    }
 
     #[test]
     fn public_key_text_form() {

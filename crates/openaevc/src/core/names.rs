@@ -171,6 +171,7 @@ mod tests {
         assert!(validate_semver("1.2").is_err());
         assert!(validate_semver("01.2.3").is_err());
     }
+
     #[test]
     fn fact_ownership_is_segment_aware_and_longest_wins() {
         let reg = ["org.example", "org.example.security", "org.examplex"];

@@ -30,6 +30,9 @@ type Session struct {
 	Principal string
 	Namespace string
 	ActAs     string
+	// Version is the protocol version envelopes carry; empty means ProtocolVersion.
+	// Client.Negotiate sets it.
+	Version string
 }
 
 // Envelope builds and signs a canonical request envelope for body.
@@ -38,8 +41,12 @@ func (s Session) Envelope(body map[string]any) (map[string]any, error) {
 	if _, err := rand.Read(nonce); err != nil {
 		return nil, err
 	}
+	version := s.Version
+	if version == "" {
+		version = ProtocolVersion
+	}
 	env := map[string]any{
-		"protocol_version": ProtocolVersion,
+		"protocol_version": version,
 		"request_id":       NewID("req"),
 		"caller":           s.Principal,
 		"nonce":            B64.EncodeToString(nonce),
@@ -62,6 +69,21 @@ func (s Session) Envelope(body map[string]any) (map[string]any, error) {
 	}
 	env["signature"] = s.Key.Sign("request", msg)
 	return env, nil
+}
+
+// SignGrant signs a capability grant body with the session key (the body is pruned of nulls
+// first, as the other SDKs do) and returns the signed grant {body, signature}.
+func (s Session) SignGrant(body map[string]any) (map[string]any, error) {
+	b, err := ToModel(body)
+	if err != nil {
+		return nil, err
+	}
+	b = Prune(b)
+	msg, err := Encode(b)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"body": b, "signature": s.Key.Sign("grant", msg)}, nil
 }
 
 // Client talks to openaevcd. Endpoint is "host:port" or "unix:/path/to/socket".
@@ -155,7 +177,8 @@ func (c *Client) Info() (map[string]any, error) {
 	return v, json.Unmarshal(out, &v)
 }
 
-// Negotiate verifies the daemon supports this SDK's protocol version.
+// Negotiate selects the highest protocol version both sides support (AEVC-VER-0003) and uses
+// it for this client's session.
 func (c *Client) Negotiate() (string, error) {
 	info, err := c.Info()
 	if err != nil {
@@ -167,10 +190,17 @@ func (c *Client) Negotiate() (string, error) {
 	if lo == "" || hi == "" {
 		return "", &ProtocolError{Code: "INTERNAL", Message: "daemon info has no protocol range"}
 	}
-	if cmpVersion(ProtocolVersion, lo) < 0 || cmpVersion(ProtocolVersion, hi) > 0 {
-		return "", &ProtocolError{Code: "PROTOCOL_VERSION_UNSUPPORTED", Message: "daemon does not support " + ProtocolVersion}
+	if cmpVersion(ProtocolVersionMin, lo) > 0 {
+		lo = ProtocolVersionMin
 	}
-	return ProtocolVersion, nil
+	if cmpVersion(ProtocolVersion, hi) < 0 {
+		hi = ProtocolVersion
+	}
+	if cmpVersion(lo, hi) > 0 {
+		return "", &ProtocolError{Code: "PROTOCOL_VERSION_UNSUPPORTED", Message: "daemon supports " + p["min"].(string) + ".." + p["max"].(string) + ", SDK supports " + ProtocolVersionMin + ".." + ProtocolVersion}
+	}
+	c.Session.Version = hi
+	return hi, nil
 }
 
 func cmpVersion(a, b string) int {

@@ -13,6 +13,8 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 openaevc = { path = "../crates/openaevc" }
+# Runtime harness for the runtime-boundary targets (observation_input).
+openaevc-testkit = { path = "../crates/openaevc-testkit" }
 serde_json = "1.0.157"
 
 [[bin]]
@@ -46,6 +48,13 @@ bench = false
 [[bin]]
 name = "extension_frames"
 path = "fuzz_targets/extension_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "observation_input"
+path = "fuzz_targets/observation_input.rs"
 test = false
 doc = false
 bench = false

@@ -69,6 +69,31 @@ impl MemoryStore {
             .lock()
             .map_err(|_| err::internal("store lock poisoned"))
     }
+
+    /// Out-of-band aggregate write (tamper simulation), the counterpart of
+    /// `SqliteStore::tamper_aggregate_for_tests`: `Some` upserts the body, `None` deletes. It
+    /// never goes through `commit`, so the journal and state-delta checks (INV-057) are unchanged.
+    #[cfg(feature = "fault-injection")]
+    #[doc(hidden)]
+    pub fn tamper_aggregate_for_tests(
+        &self,
+        kind: &str,
+        key: &str,
+        body: Option<serde_json::Value>,
+    ) -> Result<()> {
+        let mut g = self.inner()?;
+        let k = (kind.to_owned(), key.to_owned());
+        match body {
+            Some(body) => {
+                let version = g.aggregates.get(&k).map_or(1, |r| r.version);
+                g.aggregates.insert(k, AggregateRecord { version, body });
+            }
+            None => {
+                g.aggregates.remove(&k);
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Store for MemoryStore {
@@ -85,6 +110,27 @@ impl Store for MemoryStore {
         Ok(g.aggregates
             .range((kind.to_owned(), prefix.to_owned())..)
             .take_while(|((k, key), _)| k == kind && key.starts_with(prefix))
+            .map(|((_, key), v)| (key.clone(), v.clone()))
+            .collect())
+    }
+
+    fn list_aggregates_page(
+        &self,
+        kind: &str,
+        prefix: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<(String, AggregateRecord)>> {
+        use std::ops::Bound;
+        let g = self.inner()?;
+        let start = match after {
+            Some(a) if a >= prefix => Bound::Excluded((kind.to_owned(), a.to_owned())),
+            _ => Bound::Included((kind.to_owned(), prefix.to_owned())),
+        };
+        Ok(g.aggregates
+            .range((start, Bound::Unbounded))
+            .take_while(|((k, key), _)| k == kind && key.starts_with(prefix))
+            .take(limit)
             .map(|((_, key), v)| (key.clone(), v.clone()))
             .collect())
     }
@@ -138,6 +184,15 @@ impl Store for MemoryStore {
         self.inner()?.nonce_used(p, n)
     }
 
+    fn count_requests(&self, principal: &PrincipalId) -> Result<u64> {
+        Ok(self
+            .inner()?
+            .requests
+            .keys()
+            .filter(|(p, _)| p == principal)
+            .count() as u64)
+    }
+
     fn prune_requests(&self, before: Timestamp) -> Result<usize> {
         let mut g = self.inner()?;
         let old: Vec<_> = g
@@ -163,6 +218,24 @@ impl Store for MemoryStore {
         Ok(v)
     }
 
+    fn visit_namespace_aggregates_from(
+        &self,
+        namespace: &NamespaceId,
+        after: Option<(&str, &str)>,
+        f: &mut dyn FnMut(String, String, AggregateRecord) -> Result<bool>,
+    ) -> Result<()> {
+        let g = self.inner()?;
+        for ((kind, k), r) in &g.aggregates {
+            if after.is_some_and(|a| (kind.as_str(), k.as_str()) <= a) {
+                continue;
+            }
+            if crate::store::in_namespace(namespace, k) && !f(kind.clone(), k.clone(), r.clone())? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     fn commit(&self, b: WriteBatch) -> Result<()> {
         let mut g = self.inner()?;
         validate_batch(&b, &*g)?;
@@ -174,6 +247,9 @@ impl Store for MemoryStore {
                     body: a.body,
                 },
             );
+        }
+        for d in b.deletes {
+            g.aggregates.remove(&(d.kind, d.key));
         }
         for o in b.objects {
             g.objects.entry(o.digest()).or_insert(o);

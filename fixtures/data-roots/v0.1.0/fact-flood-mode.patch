@@ -1,0 +1,19 @@
+--- a/extensions/conformance-fixtures/src/main.rs
++++ b/extensions/conformance-fixtures/src/main.rs
+@@ -168,6 +168,16 @@
+                 std::thread::sleep(std::time::Duration::from_secs(30));
+                 pass()
+             }
++            "fact-flood" => serde_json::to_value(VerifyOutput {
++                // 1,025 facts: one more than the per-result limit 0.1.1 introduced (v0.1.0 had
++                // none). Used only to write fixtures/data-roots/v0.1.0/oversized-result/.
++                status: VerificationStatus::Pass,
++                findings: vec![],
++                facts: (0..1025)
++                    .map(|i| (format!("fixture.fact-flood.f{i}"), FactValue::Bool(true)))
++                    .collect(),
++            })
++            .map_err(|e| WireError::new("encode", e.to_string())),
+             "probe" => {
+                 // Reports what the process can see: environment variable names and cwd.
+                 let env: std::collections::BTreeSet<String> = std::env::vars_os()

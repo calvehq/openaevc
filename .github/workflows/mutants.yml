@@ -1,0 +1,115 @@
+name: mutants
+# The complete §16.4 mutation run (tooling/mutants/catalog.toml). A hosted job is capped at 6 h
+# and the whole catalog takes longer, so it runs in shards of one workflow run at one commit;
+# the verdict job requires every mutant classified exactly once from the same candidate, with
+# every shard's recorded identity (commit, tree, catalog, toolchain, workflow) consistent.
+#
+# Candidate: the pull request's head commit (never the synthetic merge commit), the pushed
+# commit on master, or the commit given to a manual run. A pull request runs the catalog when it
+# is opened or reopened, and on later pushes only while it carries the `mutation-qualification`
+# label, so intermediate fixes do not each start a multi-hour run; adding the label to a frozen
+# candidate starts one.
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, labeled]
+  push:
+    branches: [master]
+  # Available once this file is on the default branch.
+  workflow_dispatch:
+    inputs:
+      candidate:
+        description: Full 40-character commit SHA to qualify
+        required: true
+permissions:
+  contents: read
+# A new head supersedes a running qualification and cancels it. Adding any other label starts a
+# no-op run, which gets a group of its own so that it never cancels a running qualification.
+concurrency:
+  group: ${{ github.event.action == 'labeled' && github.event.label.name != 'mutation-qualification' && format('mutants-noop-{0}', github.run_id) || format('mutants-{0}', github.event.pull_request.number || github.ref) }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  # No RUSTFLAGS=-D warnings here: a mutant that only adds a warning would fail to build and
+  # be classified INVALID instead of being run.
+  SHARDS: 8
+  CANDIDATE: ${{ inputs.candidate || github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          LABEL: ${{ github.event.label.name }}
+          LABELED: ${{ contains(github.event.pull_request.labels.*.name, 'mutation-qualification') }}
+        run: |
+          run=false
+          case "$EVENT/$ACTION" in
+            push/*|workflow_dispatch/*|pull_request/opened|pull_request/reopened) run=true ;;
+            pull_request/synchronize) [ "$LABELED" = true ] && run=true ;;
+            pull_request/labeled) [ "$LABEL" = mutation-qualification ] && run=true ;;
+          esac
+          echo "$EVENT/$ACTION label=$LABEL labeled=$LABELED -> run=$run candidate=$CANDIDATE"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+  shard:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.CANDIDATE }}
+          persist-credentials: false
+      # The sandbox's target directory reaches about 10 GiB.
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - run: rustup show            # installs the toolchain pinned in rust-toolchain.toml
+      - name: Record identity
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          python3 tooling/mutants/identity.py "$CANDIDATE" "${{ matrix.shard }}" "$SHARDS" \
+            > "$RUNNER_TEMP/out/identity.json"
+          cat "$RUNNER_TEMP/out/identity.json"
+      - name: Mutation shard ${{ matrix.shard }}
+        run: |
+          ids=$(python3 -c 'import sys, tomllib
+          ms = tomllib.load(open("tooling/mutants/catalog.toml", "rb"))["mutant"]
+          print(",".join(m["id"] for m in ms[int(sys.argv[1])::int(sys.argv[2])]))' "${{ matrix.shard }}" "$SHARDS")
+          # run.py exits 1 for any non-KILLED mutant, including documented equivalents; the
+          # verdict job judges the combined reports.
+          python3 tooling/mutants/run.py --only "$ids" \
+            --sandbox "$RUNNER_TEMP/sandbox" --out "$RUNNER_TEMP/out" || echo "run.py exit $?"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: mutants-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/out
+          if-no-files-found: warn
+          retention-days: 90
+
+  verdict:
+    needs: [gate, shard]
+    if: always() && needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.CANDIDATE }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: mutants-shard-*
+          path: shards
+      - run: |
+          shopt -s nullglob
+          python3 tooling/mutants/ci_verdict.py "$CANDIDATE" shards/*/report.json

@@ -491,6 +491,8 @@ mod tests {
             execution: "exe_agjdus24nvyadaareizuivlgo4".parse().unwrap(),
             runtime_instance: "rti_agjdus24nvyadaareizuivlgo4".parse().unwrap(),
             inputs: vec![],
+            host_call_transcript: None,
+            legacy_external_apply: false,
         }
     }
 

@@ -1,0 +1,16 @@
+# Seeds (hex) that once failed a simulation; they are replayed before the generated range.
+# Step 7g: model errors (the heartbeat rule wrongly checked the pack's generation); traces in
+# sim-failures/leases-authority-*.trace. Not runtime defects.
+0x5eed0008
+0x5eed0003
+# Step 7h phase 1: spec ambiguities, not runtime defects (DEV-18a single chain revoked and
+# expired; DEV-18g authorization vs EXECUTION_LOST; DEV-18h duplicate edge); traces in
+# sim-failures/authority-{memory-0x5eed0008,sqlite-0x5eed0009}.trace and
+# leases-authority-memory-0x5eed0038.trace; DEV-18i Start scope vs state order: authority-memory-0x5eed0004.trace.
+0x5eed0009
+0x5eed0038
+0x5eed0004
+0x5eed000b
+# Step 7i: a model defect after the DEV-19 update (abandoning a quarantined pack skipped the
+# compare-and-set); the runtime was right. Trace: sim-failures/authority-memory-0x5eed0037.trace.
+0x5eed0037

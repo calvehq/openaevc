@@ -8,7 +8,19 @@
 //! <root>/objects/sha256/<first two hex>/<full hex>
 //! <root>/tmp/
 //! <root>/locks/runtime.lock
+//! <root>/locks/owner
 //! ```
+//!
+//! Writer ownership (MA-13, MA-14): `runtime.lock` is an advisory OS lock, so it excludes a
+//! second opener on the same host only. `locks/owner` names the host that has the root open
+//! (`{host, pid, opened_at}`). Opening from any other host is refused `CONFLICT` until the
+//! owner closes cleanly (which removes the record) or an operator, having confirmed that no
+//! runtime on the recorded host uses the root any more, takes it over offline
+//! (`SqliteOptions::take_over`, `openaevc-migrate take-over --confirm-quiescent`; recorded in
+//! `locks/takeover.log`). A data root on shared or network storage (NFS, SMB, cluster
+//! filesystems) is refused outright. This is single-host protection, not distributed
+//! coordination: two hosts racing a root that has no owner record, on a filesystem whose locks
+//! do not span hosts and that is not recognized as shared, are not excluded (ADR 0032).
 //!
 //! Commit protocol for a batch: (1) every new CAS object is written to `tmp/`, fsynced, renamed
 //! into its digest path and read back for verification; (2) one SQLite transaction validates
@@ -34,8 +46,15 @@ use crate::store::{
     Result, SnapshotRecord, Store, WriteBatch,
 };
 
-/// Current data-root schema version.
-pub const SCHEMA_VERSION: u32 = 1;
+/// Current data-root schema version. Version 2 marks a root this release has written to:
+/// v0.1.0 refuses any version above 1 ("newer than supported; refusing to downgrade"), so a
+/// root upgraded by v0.2 can no longer be opened by the v0.1 binary (plan §16.5 Scenario T).
+/// A version-1 (v0.1.0) root is opened and read as it is; the first commit marks it, in the
+/// same transaction (ADR 0038).
+pub const SCHEMA_VERSION: u32 = 2;
+
+/// The oldest schema this release opens without an explicit migration (v0.1.0's).
+const LEGACY_SCHEMA_VERSION: u32 = 1;
 
 const MIGRATIONS: &[&str] = &[
     // 1: initial schema.
@@ -62,6 +81,8 @@ const MIGRATIONS: &[&str] = &[
      CREATE TABLE runtime_snapshots (
          namespace TEXT NOT NULL, sequence INTEGER NOT NULL, event_hash TEXT NOT NULL,
          projection_digest TEXT NOT NULL, PRIMARY KEY (namespace, sequence));",
+    // 2: v0.2 has written to this root (no table change; the version alone makes v0.1 refuse).
+    "INSERT INTO meta(key, value) VALUES ('format', 'openaevc-0.2') ON CONFLICT(key) DO NOTHING;",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,6 +104,20 @@ pub struct SqliteOptions {
     /// Objects larger than this many bytes are stored in the CAS instead of inline.
     pub inline_threshold: usize,
     pub durability: Durability,
+    /// This host's identity for the ownership record; `None` detects it (`host_identity`).
+    pub host: Option<String>,
+    /// Offline take-over of a root whose ownership record names another host (ADR 0032).
+    pub take_over: Option<TakeOver>,
+}
+
+/// An operator's take-over of a data root owned by another host (ADR 0032).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TakeOver {
+    /// The host named by the ownership record, exactly.
+    pub from: String,
+    /// The operator confirmed that no runtime on `from` uses the root any more (quiescence).
+    /// Required: a take-over is refused without it.
+    pub quiescence_confirmed: bool,
 }
 
 impl Default for SqliteOptions {
@@ -92,6 +127,8 @@ impl Default for SqliteOptions {
             migrate: false,
             inline_threshold: 16 * 1024,
             durability: Durability::Full,
+            host: None,
+            take_over: None,
         }
     }
 }
@@ -114,25 +151,26 @@ pub enum Failpoint {
     AfterCasRename,
     BeforeSqliteCommit,
     AfterSqliteCommit,
+    /// Inside request pruning (step 7h, T-19): before and after its own SQLite commit.
+    BeforePruneCommit,
+    AfterPruneCommit,
 }
 
 pub struct SqliteStore {
     root: PathBuf,
+    /// The identity written to `locks/owner`; removed again on a clean close.
+    host: String,
     conn: Mutex<Connection>,
     opts: SqliteOptions,
+    /// Declared after `conn`, so the lock is released only once SQLite has closed.
     _lock: RootLock,
     failpoint: Mutex<Option<Failpoint>>,
-}
-
-// Explicitly unlock on close so a child that has inherited the descriptor but
-// has yet to exec cannot keep the writer lock held. SqliteStore drops its
-// connection before this guard.
-struct RootLock(File);
-
-impl Drop for RootLock {
-    fn drop(&mut self) {
-        let _ = self.0.unlock();
-    }
+    /// Hits of the armed failpoint to let pass before it fires.
+    failpoint_skip: Mutex<u32>,
+    /// When set, the armed failpoint aborts the process instead of returning an error.
+    failpoint_abort: std::sync::atomic::AtomicBool,
+    /// The on-disk schema version; a legacy (v0.1.0) root is marked current by its first commit.
+    schema: std::sync::atomic::AtomicU32,
 }
 
 impl std::fmt::Debug for SqliteStore {
@@ -161,6 +199,193 @@ fn db_err(e: rusqlite::Error) -> ProtocolError {
     }
 }
 
+/// This host's identity: the host name, plus the machine ID where the OS provides one (two
+/// hosts sharing a name still differ).
+pub fn host_identity() -> String {
+    let name = std::env::var("HOSTNAME")
+        .ok()
+        .or_else(|| fs::read_to_string("/etc/hostname").ok())
+        .map(|h| h.trim().to_owned())
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| "unknown".into());
+    match fs::read_to_string("/etc/machine-id") {
+        Ok(id) if !id.trim().is_empty() => format!("{name}/{}", id.trim()),
+        _ => name,
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Owner {
+    host: String,
+    pid: u32,
+    opened_at: u64,
+}
+
+/// Called with `runtime.lock` held, so no other process on this host is between these steps.
+fn claim_owner(root: &Path, host: &str, take_over: Option<&TakeOver>) -> Result<()> {
+    if let Some(t) = take_over.filter(|t| !t.quiescence_confirmed) {
+        return Err(ProtocolError::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "take-over from '{}' requires the operator to confirm that no runtime on that host uses this data root any more",
+                t.from
+            ),
+        ));
+    }
+    let take_over_from = take_over.map(|t| t.from.as_str());
+    let path = root.join("locks/owner");
+    let recorded = match fs::read(&path) {
+        Ok(raw) => Some(
+            serde_json::from_slice::<Owner>(&raw)
+                .map_err(|_| {
+                    ProtocolError::new(
+                        ErrorCode::RecoveryRequired,
+                        "locks/owner is unreadable; restore it, or remove it once no runtime on any host uses this data root",
+                    )
+                })?,
+        ),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(io_err(e)),
+    };
+    match (&recorded, take_over_from) {
+        (Some(o), Some(from)) if o.host == from && from != host => {}
+        (_, Some(from)) => {
+            return Err(ProtocolError::new(
+                ErrorCode::InvalidArgument,
+                format!("take-over from '{from}': the data root is not owned by that other host"),
+            ))
+        }
+        (Some(o), None) if o.host != host => {
+            return Err(ProtocolError::new(
+                ErrorCode::Conflict,
+                format!(
+                    "data root is owned by host '{}' (pid {}): multi-host access to one data root is unsupported. If no runtime on that host uses it any more, take it over explicitly (openaevc-migrate take-over --from '{}')",
+                    o.host, o.pid, o.host
+                ),
+            ))
+        }
+        _ => {}
+    }
+    let owner = Owner {
+        host: host.to_owned(),
+        pid: std::process::id(),
+        opened_at: SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+    };
+    let tmp = root.join("locks/owner.tmp");
+    let mut f = File::create(&tmp).map_err(io_err)?;
+    f.write_all(&serde_json::to_vec(&owner).map_err(|_| err::internal("encode owner"))?)
+        .map_err(io_err)?;
+    f.sync_all().map_err(io_err)?;
+    fs::rename(&tmp, &path).map_err(io_err)?;
+    fsync_dir(&root.join("locks"));
+    if let Some(from) = take_over_from {
+        // Durable operator audit trail of take-overs (ADR 0032).
+        let entry =
+            serde_json::json!({"from": from, "to": host, "pid": owner.pid, "at": owner.opened_at});
+        let mut log = File::options()
+            .create(true)
+            .append(true)
+            .open(root.join("locks/takeover.log"))
+            .map_err(io_err)?;
+        log.write_all(format!("{entry}\n").as_bytes())
+            .map_err(io_err)?;
+        log.sync_all().map_err(io_err)?;
+        fsync_dir(&root.join("locks"));
+    }
+    Ok(())
+}
+
+/// Filesystem types of shared or network storage. A writable data root on one is an
+/// unsupported multi-host deployment (ADR 0032).
+const SHARED_FS: &[&str] = &[
+    "nfs",
+    "nfs4",
+    "cifs",
+    "smb3",
+    "smbfs",
+    "ceph",
+    "fuse.cephfs",
+    "glusterfs",
+    "fuse.glusterfs",
+    "fuse.sshfs",
+    "lustre",
+    "gpfs",
+    "ocfs2",
+    "gfs2",
+    "beegfs",
+    "afs",
+    "fuse.s3fs",
+    "fuse.rclone",
+];
+
+/// The filesystem type of the mount holding `path`, from `/proc/self/mountinfo` text: the
+/// mount with the longest mount point that contains the path.
+fn mount_fs_type(mountinfo: &str, path: &Path) -> Option<String> {
+    let unescape = |s: &str| {
+        s.replace("\\040", " ")
+            .replace("\\011", "\t")
+            .replace("\\134", "\\")
+    };
+    mountinfo
+        .lines()
+        .filter_map(|l| {
+            let (pre, post) = l.split_once(" - ")?;
+            let mount_point = unescape(pre.split(' ').nth(4)?);
+            let fs = post.split(' ').next()?.to_owned();
+            path.starts_with(&mount_point)
+                .then_some((mount_point.len(), fs))
+        })
+        .max_by_key(|(len, _)| *len)
+        .map(|(_, fs)| fs)
+}
+
+/// Refuses a data root on shared or network storage (Linux; elsewhere not detected).
+fn refuse_shared_storage(root: &Path) -> Result<()> {
+    let Ok(info) = fs::read_to_string("/proc/self/mountinfo") else {
+        return Ok(());
+    };
+    let path = root.canonicalize().map_err(io_err)?;
+    match mount_fs_type(&info, &path) {
+        Some(fs) if SHARED_FS.contains(&fs.as_str()) => Err(ProtocolError::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "data root {} is on shared or network storage ({fs}): writable deployments on shared storage are unsupported; use local storage on one host (ADR 0032)",
+                root.display()
+            ),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The writer `flock` on `locks/runtime.lock`, released explicitly. A child forked by this
+/// process holds a duplicate of the descriptor until it execs, and a plain close would leave
+/// the lock held by that duplicate, refusing a reopen in this process for that window.
+/// `LOCK_UN` releases the open file description whichever descriptor holds it.
+struct RootLock(File);
+
+impl Drop for RootLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+impl Drop for SqliteStore {
+    /// A clean close gives up host ownership; a crash leaves the record for the same host to
+    /// reopen, or for an explicit take-over.
+    fn drop(&mut self) {
+        let path = self.root.join("locks/owner");
+        if let Ok(raw) = fs::read(&path) {
+            if serde_json::from_slice::<Owner>(&raw).is_ok_and(|o| o.host == self.host) {
+                let _ = fs::remove_file(&path);
+                fsync_dir(&self.root.join("locks"));
+            }
+        }
+    }
+}
+
 fn io_err(_: std::io::Error) -> ProtocolError {
     err::internal("storage I/O failed")
 }
@@ -177,7 +402,29 @@ fn fsync_dir(path: &Path) {
     }
 }
 
+/// Staging rows (`staged_upload`, `staged_chunk`; ADR 0025 amendment A) end their key with the
+/// digest they protect from collection.
+const GC_CANDIDATES: &str = "SELECT digest, inline_bytes IS NULL FROM objects o \
+     WHERE NOT EXISTS (SELECT 1 FROM object_index i WHERE i.digest = o.digest) \
+     AND NOT EXISTS (SELECT 1 FROM aggregates a WHERE a.kind IN ('staged_upload', 'staged_chunk') \
+                     AND a.key LIKE '%/' || o.digest)";
+const GC_STILL_REFERENCED: &str = "SELECT (SELECT count(*) FROM object_index WHERE digest=?1) \
+     + (SELECT count(*) FROM aggregates WHERE kind IN ('staged_upload', 'staged_chunk') \
+        AND key LIKE '%/' || ?1)";
+
 impl SqliteStore {
+    /// The data root's on-disk schema version: 1 for a v0.1.0 root this release has not yet
+    /// written to, otherwise [`SCHEMA_VERSION`].
+    pub fn schema_version(&self) -> u32 {
+        self.schema.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Records that a transaction which marked the root (see [`mark_current`]) has committed.
+    fn marked(&self) {
+        self.schema
+            .store(SCHEMA_VERSION, std::sync::atomic::Ordering::Release);
+    }
+
     pub fn open(root: &Path, opts: SqliteOptions) -> Result<Self> {
         let db_path = root.join("runtime.sqlite3");
         let fresh = !db_path.exists();
@@ -190,6 +437,7 @@ impl SqliteStore {
         for dir in ["objects/sha256", "tmp", "locks"] {
             fs::create_dir_all(root.join(dir)).map_err(io_err)?;
         }
+        refuse_shared_storage(root)?;
         let lock = File::options()
             .create(true)
             .truncate(false)
@@ -202,8 +450,9 @@ impl SqliteStore {
                 "data root is in use by another runtime process",
             )
         })?;
-
         let lock = RootLock(lock);
+        let host = opts.host.clone().unwrap_or_else(host_identity);
+        claim_owner(root, &host, opts.take_over.as_ref())?;
 
         let mut conn = Connection::open(&db_path).map_err(db_err)?;
         let sync = if opts.durability == Durability::Full {
@@ -244,7 +493,8 @@ impl SqliteStore {
                 format!("data root schema {version} is newer than supported {SCHEMA_VERSION}; refusing to downgrade"),
             ));
         }
-        if version < SCHEMA_VERSION {
+        let legacy = version == LEGACY_SCHEMA_VERSION && !opts.migrate;
+        if version < SCHEMA_VERSION && !legacy {
             if !(opts.migrate || (fresh && opts.create)) {
                 return Err(ProtocolError::new(
                     ErrorCode::RecoveryRequired,
@@ -266,10 +516,18 @@ impl SqliteStore {
 
         let store = SqliteStore {
             root: root.to_path_buf(),
+            host,
             conn: Mutex::new(conn),
             opts,
             _lock: lock,
             failpoint: Mutex::new(None),
+            failpoint_skip: Mutex::new(0),
+            failpoint_abort: std::sync::atomic::AtomicBool::new(false),
+            schema: std::sync::atomic::AtomicU32::new(if legacy {
+                version
+            } else {
+                SCHEMA_VERSION
+            }),
         };
         store.recover()?;
         Ok(store)
@@ -325,6 +583,21 @@ impl SqliteStore {
             .lock()
             .map_err(|_| err::internal("lock poisoned"))?;
         if armed == Some(fp) {
+            let mut skip = self
+                .failpoint_skip
+                .lock()
+                .map_err(|_| err::internal("lock poisoned"))?;
+            if *skip > 0 {
+                *skip -= 1;
+                return Ok(());
+            }
+            if self
+                .failpoint_abort
+                .load(std::sync::atomic::Ordering::Acquire)
+            {
+                // A real crash: the process dies with the transaction open (no rollback runs).
+                std::process::abort();
+            }
             return Err(err::internal(format!("injected crash at {fp:?}")));
         }
         Ok(())
@@ -333,8 +606,27 @@ impl SqliteStore {
     #[cfg(feature = "fault-injection")]
     #[doc(hidden)]
     pub fn set_failpoint(&self, fp: Option<Failpoint>) {
+        self.set_failpoint_after(fp, 0);
+    }
+
+    /// Arms `fp` to abort the process (a real interrupted commit) instead of failing the call.
+    #[cfg(feature = "fault-injection")]
+    #[doc(hidden)]
+    pub fn set_failpoint_abort(&self, fp: Failpoint) {
+        self.failpoint_abort
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.set_failpoint_after(Some(fp), 0);
+    }
+
+    /// Arms `fp` to fire on its `skip + 1`-th hit (e.g. the second commit of one command).
+    #[cfg(feature = "fault-injection")]
+    #[doc(hidden)]
+    pub fn set_failpoint_after(&self, fp: Option<Failpoint>, skip: u32) {
         if let Ok(mut g) = self.failpoint.lock() {
             *g = fp;
+        }
+        if let Ok(mut g) = self.failpoint_skip.lock() {
+            *g = skip;
         }
     }
 
@@ -346,6 +638,20 @@ impl SqliteStore {
         seq: Sequence,
         body: serde_json::Value,
     ) -> Result<()> {
+        self.forge_event_for_tests(ns, seq, body, false)
+    }
+
+    /// Replaces an event's body; with `rehash` its own hash is recomputed, so the event is
+    /// internally consistent and only the hash chain can expose it.
+    #[cfg(feature = "fault-injection")]
+    #[doc(hidden)]
+    pub fn forge_event_for_tests(
+        &self,
+        ns: &NamespaceId,
+        seq: Sequence,
+        body: serde_json::Value,
+        rehash: bool,
+    ) -> Result<()> {
         let conn = self.conn()?;
         let raw: Vec<u8> = conn
             .query_row(
@@ -356,6 +662,10 @@ impl SqliteStore {
             .map_err(db_err)?;
         let mut e: Event = serde_json::from_slice(&raw).map_err(|_| err::integrity("bad event"))?;
         e.body = body;
+        if rehash {
+            // A consistent forgery of this one event: only the next event's link exposes it.
+            e.hash = crate::core::events::event_hash(&e)?;
+        }
         conn.execute(
             "UPDATE event_journal SET body=?3 WHERE namespace=?1 AND sequence=?2",
             params![
@@ -364,6 +674,35 @@ impl SqliteStore {
                 serde_json::to_vec(&e).map_err(|_| err::internal("encode"))?
             ],
         )
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Out-of-band aggregate write (tamper simulation): `Some` upserts the body, `None` deletes.
+    #[cfg(feature = "fault-injection")]
+    #[doc(hidden)]
+    pub fn tamper_aggregate_for_tests(
+        &self,
+        kind: &str,
+        key: &str,
+        body: Option<serde_json::Value>,
+    ) -> Result<()> {
+        let conn = self.conn()?;
+        match body {
+            Some(b) => conn.execute(
+                "INSERT INTO aggregates(kind, key, version, body) VALUES (?1, ?2, 1, ?3)
+                 ON CONFLICT(kind, key) DO UPDATE SET body = excluded.body",
+                params![
+                    kind,
+                    key,
+                    serde_json::to_vec(&b).map_err(|_| err::internal("encode"))?
+                ],
+            ),
+            None => conn.execute(
+                "DELETE FROM aggregates WHERE kind=?1 AND key=?2",
+                params![kind, key],
+            ),
+        }
         .map_err(db_err)?;
         Ok(())
     }
@@ -455,7 +794,8 @@ impl SqliteStore {
             })
     }
 
-    /// Maintenance GC: removes objects not indexed in any Namespace and orphan CAS files older
+    /// Maintenance GC: removes objects not indexed in any Namespace (and not protected by a
+    /// live staging session, AEVC-XCH-0007) and orphan CAS files older
     /// than `grace`. Two scans: candidates are re-checked inside the deleting transaction.
     /// Indexed objects (all accepted history) are never removed.
     pub fn collect_garbage(&self, grace: Duration) -> Result<GcReport> {
@@ -463,9 +803,7 @@ impl SqliteStore {
         let mut conn = self.conn()?;
         let tx = conn.transaction().map_err(db_err)?;
         let candidates: Vec<(String, bool)> = {
-            let mut stmt = tx
-                .prepare("SELECT digest, inline_bytes IS NULL FROM objects o WHERE NOT EXISTS (SELECT 1 FROM object_index i WHERE i.digest = o.digest)")
-                .map_err(db_err)?;
+            let mut stmt = tx.prepare(GC_CANDIDATES).map_err(db_err)?;
             let rows = stmt
                 .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
                 .map_err(db_err)?;
@@ -475,11 +813,7 @@ impl SqliteStore {
         let mut unlink = Vec::new();
         for (d, in_cas) in &candidates {
             let still = tx
-                .query_row(
-                    "SELECT count(*) FROM object_index WHERE digest=?1",
-                    params![d],
-                    |r| r.get::<_, i64>(0),
-                )
+                .query_row(GC_STILL_REFERENCED, params![d], |r| r.get::<_, i64>(0))
                 .map_err(db_err)?;
             if still == 0 {
                 tx.execute("DELETE FROM objects WHERE digest=?1", params![d])
@@ -490,7 +824,14 @@ impl SqliteStore {
                 report.removed += 1;
             }
         }
+        let marks = report.removed > 0 && self.schema_version() < SCHEMA_VERSION;
+        if marks {
+            mark_current(&tx)?;
+        }
         tx.commit().map_err(db_err)?;
+        if marks {
+            self.marked();
+        }
         // Only after the rows are gone: a crash in between leaves orphan files, never rows
         // without bytes.
         for path in unlink {
@@ -568,6 +909,21 @@ impl BatchContext for TxContext<'_> {
     }
 }
 
+/// Marks a v0.1.0 root as written by v0.2 (ADR 0038), inside the caller's transaction, so the
+/// mark commits or rolls back with the change it accompanies. Every transaction that changes a
+/// legacy root's rows calls it: commits, garbage collection and request pruning.
+fn mark_current(tx: &Transaction<'_>) -> Result<()> {
+    for m in &MIGRATIONS[LEGACY_SCHEMA_VERSION as usize..] {
+        tx.execute_batch(m).map_err(db_err)?;
+    }
+    tx.execute(
+        "UPDATE meta SET value=?1 WHERE key='schema_version'",
+        params![SCHEMA_VERSION.to_string()],
+    )
+    .map_err(db_err)?;
+    Ok(())
+}
+
 fn exists(c: &Connection, sql: &str, arg: &str) -> Result<bool> {
     Ok(c.query_row(sql, params![arg], |r| r.get::<_, i64>(0))
         .map_err(db_err)?
@@ -623,6 +979,51 @@ impl Store for SqliteStore {
             })
         })
         .transpose()
+    }
+
+    fn list_aggregates_page(
+        &self,
+        kind: &str,
+        prefix: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<(String, AggregateRecord)>> {
+        let conn = self.conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT key, version, body FROM aggregates WHERE kind=?1 AND key >= ?2 AND key > ?3
+                 ORDER BY key LIMIT ?4",
+            )
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map(
+                params![kind, prefix, after.unwrap_or(""), limit as i64],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, Vec<u8>>(2)?,
+                    ))
+                },
+            )
+            .map_err(db_err)?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (k, v, b) = row.map_err(db_err)?;
+            if !k.starts_with(prefix) {
+                break;
+            }
+            let body = serde_json::from_slice(&b)
+                .map_err(|_| err::integrity("stored aggregate is malformed"))?;
+            out.push((
+                k,
+                AggregateRecord {
+                    version: v as u64,
+                    body,
+                },
+            ));
+        }
+        Ok(out)
     }
 
     fn list_aggregates(&self, kind: &str, prefix: &str) -> Result<Vec<(String, AggregateRecord)>> {
@@ -757,13 +1158,38 @@ impl Store for SqliteStore {
         nonce_used(&*self.conn()?, p, n)
     }
 
+    fn count_requests(&self, principal: &PrincipalId) -> Result<u64> {
+        let n: i64 = self
+            .conn()?
+            .query_row(
+                "SELECT COUNT(*) FROM request_nonce_window WHERE principal=?1",
+                params![principal.to_string()],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        Ok(n.max(0) as u64)
+    }
+
     fn prune_requests(&self, before: Timestamp) -> Result<usize> {
-        self.conn()?
+        let mut conn = self.conn()?;
+        let tx = conn.transaction().map_err(db_err)?;
+        let n = tx
             .execute(
                 "DELETE FROM request_nonce_window WHERE issued_at_ns < ?1",
                 params![ts_nanos(before)],
             )
-            .map_err(db_err)
+            .map_err(db_err)?;
+        let marks = n > 0 && self.schema_version() < SCHEMA_VERSION;
+        if marks {
+            mark_current(&tx)?;
+        }
+        self.hit(Failpoint::BeforePruneCommit)?;
+        tx.commit().map_err(db_err)?;
+        self.hit(Failpoint::AfterPruneCommit)?;
+        if marks {
+            self.marked();
+        }
+        Ok(n)
     }
 
     fn latest_snapshot(&self, ns: &NamespaceId) -> Result<Option<SnapshotRecord>> {
@@ -790,6 +1216,56 @@ impl Store for SqliteStore {
         rows.map(|r| parse(&r.map_err(db_err)?)).collect()
     }
 
+    fn visit_namespace_aggregates_from(
+        &self,
+        namespace: &NamespaceId,
+        after: Option<(&str, &str)>,
+        f: &mut dyn FnMut(String, String, AggregateRecord) -> Result<bool>,
+    ) -> Result<()> {
+        let conn = self.conn()?;
+        let ns = namespace.to_string();
+        let (ak, akey) = after.unwrap_or(("", ""));
+        // `key = ns` or `ns/` <= key < `ns0` ('0' follows '/'); the row-value bound seeks the
+        // primary-key index to the page start (keyset paging, no rescan of earlier rows).
+        let mut stmt = conn
+            .prepare(
+                "SELECT kind, key, version, body FROM aggregates
+                 WHERE (kind, key) > (?4, ?5) AND (key = ?1 OR (key >= ?2 AND key < ?3))
+                 ORDER BY kind, key",
+            )
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map(
+                params![ns, format!("{ns}/"), format!("{ns}0"), ak, akey],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, Vec<u8>>(3)?,
+                    ))
+                },
+            )
+            .map_err(db_err)?;
+        for row in rows {
+            let (kind, key, v, b) = row.map_err(db_err)?;
+            let body = serde_json::from_slice(&b).map_err(|_| {
+                err::integrity(format!("stored aggregate {kind}/{key} is malformed"))
+            })?;
+            if !f(
+                kind,
+                key,
+                AggregateRecord {
+                    version: v as u64,
+                    body,
+                },
+            )? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     fn commit(&self, b: WriteBatch) -> Result<()> {
         let mut conn = self.conn()?;
         // Stage CAS objects before the transaction that references them.
@@ -805,6 +1281,10 @@ impl Store for SqliteStore {
         }
         let tx = conn.transaction().map_err(db_err)?;
         validate_batch(&b, &TxContext(&tx))?;
+        let marks = self.schema.load(std::sync::atomic::Ordering::Acquire) < SCHEMA_VERSION;
+        if marks {
+            mark_current(&tx)?;
+        }
         for a in &b.aggregates {
             let body = serde_json::to_vec(&a.body)
                 .map_err(|_| err::internal("aggregate encoding failed"))?;
@@ -812,6 +1292,13 @@ impl Store for SqliteStore {
                 "INSERT INTO aggregates(kind, key, version, body) VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT(kind, key) DO UPDATE SET version = excluded.version, body = excluded.body",
                 params![a.kind, a.key, (a.expected_version + 1) as i64, body],
+            )
+            .map_err(db_err)?;
+        }
+        for d in &b.deletes {
+            tx.execute(
+                "DELETE FROM aggregates WHERE kind=?1 AND key=?2",
+                params![d.kind, d.key],
             )
             .map_err(db_err)?;
         }
@@ -868,6 +1355,9 @@ impl Store for SqliteStore {
         }
         self.hit(Failpoint::BeforeSqliteCommit)?;
         tx.commit().map_err(db_err)?;
+        if marks {
+            self.marked();
+        }
         self.hit(Failpoint::AfterSqliteCommit)?;
         Ok(())
     }
@@ -931,10 +1421,37 @@ impl Store for SqliteStore {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    const MOUNTINFO: &str = "\
+22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw
+40 22 0:35 / /srv rw,relatime shared:2 - ext4 /dev/sdb1 rw
+41 40 0:44 / /srv/shared\\040roots rw,relatime shared:3 - nfs4 fs:/export rw,vers=4.2
+42 22 0:45 / /mnt/smb rw,relatime - cifs //nas/share rw
+";
+
+    /// ADR 0032: the mount holding a path is the longest containing mount point; network and
+    /// cluster filesystems are recognized, local ones are not.
+    #[test]
+    fn shared_storage_is_detected_by_the_mount_holding_the_root() {
+        let fs = |p: &str| mount_fs_type(MOUNTINFO, Path::new(p));
+        assert_eq!(fs("/var/lib/openaevc").as_deref(), Some("ext4"));
+        assert_eq!(fs("/srv/data").as_deref(), Some("ext4"));
+        assert_eq!(fs("/srv/shared roots/a").as_deref(), Some("nfs4"));
+        assert_eq!(fs("/mnt/smb/root").as_deref(), Some("cifs"));
+        // A sibling whose name shares a prefix is not inside the mount.
+        assert_eq!(fs("/srv/shared rootsX").as_deref(), Some("ext4"));
+        for f in ["nfs4", "cifs"] {
+            assert!(SHARED_FS.contains(&f));
+        }
+        assert!(!SHARED_FS.contains(&"ext4"));
+    }
+
+    /// v0.1.1 (#36): closing the store releases the writer lock even while a duplicate of the
+    /// lock descriptor is still open (as in a forked child that has not yet exec'd).
+    #[cfg(unix)]
     #[test]
     fn closing_store_releases_writer_lock_with_duplicate_descriptor() {
         let root = tempfile::tempdir().unwrap();

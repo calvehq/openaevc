@@ -1,0 +1,43 @@
+seed 0x5eed0008
+step 39: Verify P2 g=1 b=Some("2"): model expects OK, runtime answered ExtensionFailed: extension attempted a privileged operation it was not granted: resource kv.entry:b is outside the invocation scope
+
+   0 a1 Create                       want OK                     got OK
+   1 a2 Create                       want OK                     got OK
+   2 a0 AddWork P0 eg=1              want OK                     got OK
+   3 a2 Promote P1 g=1               want NotQualified           got NotQualified
+   4 a0 Start P0 eg=2                want OK                     got OK
+   5 a0 Complete X0                  want OK                     got OK
+   6 a2 AddWork P1 eg=2              want StaleGeneration        got StaleGeneration
+   7 a2 Reopen P0 eg=2               want InvalidTransition      got InvalidTransition
+   8 a1 AddWork P1 eg=2              want StaleGeneration        got StaleGeneration
+   9 a0 AddWork P1 eg=2              want StaleGeneration        got StaleGeneration
+  10 a1 AddWork P1 eg=1              want OK                     got OK
+  11    Advance 3000 ms
+  12 a0 Seal P0 eg=2                 want OK                     got OK
+  13 a0 AddWork P0 eg=2              want InvalidTransition      got InvalidTransition
+  14 a2 Create                       want OK                     got OK
+  15 a0 Reopen P2 eg=1               want InvalidTransition      got InvalidTransition
+  16 a1 Start P1 eg=2                want OK                     got OK
+  17 a0 Promote P1 g=2               want NotQualified           got NotQualified
+  18 a2 Qualify P0 g=1               want StaleGeneration        got StaleGeneration
+  19 a1 Heartbeat X1 g=2             want OK                     got OK
+  20 a0 Reopen P1 eg=2               want InvalidTransition      got InvalidTransition
+  21 a2 Promote P2 g=1               want NotQualified           got NotQualified
+  22 a1 Submit X1 c=Some("2")        want OK                     got OK
+  23    Advance 6003 ms
+  24 a1 Submit X1 b=Some("2")        want OK                     got OK
+  25 a0 Promote P0 g=1               want NotQualified           got NotQualified
+  26    Advance 9999 ms
+  27 replay of an accepted envelope
+  28 a1 Verify P2 g=2 a=Some("1")    want InvalidTransition      got InvalidTransition
+  29 a2 Qualify P0 g=2               want OK                     got OK
+  30 a1 Revoke a0                    want OK                     got OK
+  31 a1 Revoke a2                    want OK                     got OK
+  32 replay of an accepted envelope
+  33 a1 Seal P0 eg=2                 want InvalidTransition      got InvalidTransition
+  34 a0 Reopen P2 eg=1               want CapabilityRevoked      got CapabilityRevoked
+  35 a1 Submit X1 c=Some("2")        want ExecutionLost          got ExecutionLost
+  36 a1 AddWork P1 eg=2              want OK                     got OK
+  37 a1 Start P1 eg=2                want StaleGeneration        got StaleGeneration
+  38 a1 Seal P2 eg=1                 want OK                     got OK
+  39 a1 Verify P2 g=1 b=Some("2")    want OK                     got ExtensionFailed

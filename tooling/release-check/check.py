@@ -61,6 +61,9 @@ SDK = "openaevc-sdk"
 PRODUCTION_ROOTS = ("crates/", "bins/", "extensions/", "sdk/rust/")
 
 VOCAB = re.compile(r"\bdraft\b|pull[ -]request|\bbranch(es)?\b|project sidebar|review screen", re.I)
+# A line asserting that a word is *absent* (a conformance probe for source-control independence,
+# plan §16.5 Scenarios N and O) names it on purpose; it must carry this marker to be skipped.
+VOCAB_PROBE = "release-check: vocabulary probe"
 MARKERS = re.compile(
     r"\bTODO\b|\bFIXME\b|unimplemented!\s*\(|todo!\s*\(|panic!\(\s*\"not implemented|\bplaceholder\b|\bstub\b",
     re.I,
@@ -228,7 +231,7 @@ def text_violations(src, path, markers=True):
     body = strip_test_modules(src)
     out = []
     for no, line in enumerate(body.splitlines(), 1):
-        if VOCAB.search(line):
+        if VOCAB.search(line) and VOCAB_PROBE not in line:
             out.append(f"{path}:{no}: product vocabulary: {line.strip()}")
         if markers and MARKERS.search(line):
             out.append(f"{path}:{no}: unfinished-work marker: {line.strip()}")

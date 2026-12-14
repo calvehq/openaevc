@@ -143,6 +143,29 @@
       ],
       "description": "Immutable commitment to a validated composition graph of promoted packs."
     },
+    "BaselineContext": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "none",
+          "description": "Explicitly no Baseline."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "baseline": {
+              "$ref": "#/$defs/Digest"
+            }
+          },
+          "required": [
+            "baseline"
+          ],
+          "additionalProperties": false,
+          "description": "The Baseline with this digest."
+        }
+      ],
+      "description": "*(v0.2, AEVC-VRF-0007, DEV-04)* The immutable Baseline context a ChangePack is built and\nverified against: an exact Baseline digest, or explicitly no Baseline. A pack created by a\nprotocol-0.1 request records none (v0.1 meaning)."
+    },
     "BaselineId": {
       "type": "string",
       "pattern": "^bsl_[a-z2-7]{26}$",
@@ -274,6 +297,10 @@
         "metadata": {
           "type": "object",
           "additionalProperties": true
+        },
+        "baseline_context": {
+          "description": "*(v0.2)* The Baseline context of the current generation; absent for packs created by a\nprotocol-0.1 request (and for every pack stored before v0.2).",
+          "$ref": "#/$defs/BaselineContext"
         }
       },
       "required": [
@@ -408,6 +435,14 @@
               "items": {
                 "$ref": "#/$defs/HostCapability"
               }
+            },
+            "legacy_external_apply": {
+              "type": "boolean",
+              "description": "Contract 0.1 only: approve external capabilities for `apply_effect` (AEVC-EXT-0005,\nv0.2). Refused for contract-0.2 extensions."
+            },
+            "approve_unconfined": {
+              "type": "boolean",
+              "description": "Approve running this pinned artifact without OS confinement when the host's runner\ndoes not confine (AEVC-EXT-0015, v0.2)."
             }
           },
           "required": [
@@ -726,6 +761,10 @@
               "type": "integer",
               "format": "uint64",
               "minimum": 0
+            },
+            "baseline_context": {
+              "description": "*(v0.2, AEVC-VRF-0007)* Rebase: the new generation's Baseline context. Absent: the\ncontext is unchanged.",
+              "$ref": "#/$defs/BaselineContext"
             }
           },
           "required": [
@@ -876,6 +915,10 @@
             },
             "effect": {
               "$ref": "#/$defs/EffectProposal"
+            },
+            "idempotency_key": {
+              "type": "string",
+              "description": "Effect idempotency key, 1..=128 bytes, scoped to the execution (AEVC-EXE-0010, v0.2):\na retry with the same key and proposal returns the committed outcome."
             }
           },
           "required": [
@@ -917,6 +960,10 @@
               "items": {
                 "$ref": "#/$defs/EffectId"
               }
+            },
+            "blob_ref": {
+              "description": "*(v0.2, AEVC-XCH-0009)* Instead of an inline `blob`: an indexed `blob` or\n`blob_manifest` holding the observation's bytes.",
+              "$ref": "#/$defs/Digest"
             }
           },
           "required": [
@@ -1008,6 +1055,10 @@
             },
             "extension": {
               "type": "string"
+            },
+            "payload_ref": {
+              "description": "*(v0.2, AEVC-XCH-0009)* The payload bytes are this indexed `blob` or `blob_manifest`;\n`payload` then carries only the media type (its data must be empty).",
+              "$ref": "#/$defs/Digest"
             }
           },
           "required": [
@@ -1044,6 +1095,10 @@
               "items": {
                 "$ref": "#/$defs/Digest"
               }
+            },
+            "rerun_of": {
+              "type": "string",
+              "description": "Explicit re-run of an INDETERMINATE external invocation (AEVC-EXT-0014, v0.2)."
             }
           },
           "required": [
@@ -1190,6 +1245,109 @@
             "bytes"
           ],
           "description": "Import canonical object bytes by digest (object exchange)."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "PutImmutableObjects"
+            },
+            "objects": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ObjectUpload"
+              }
+            }
+          },
+          "required": [
+            "type",
+            "objects"
+          ],
+          "description": "*(v0.2, AEVC-XCH-0008)* Import a batch of objects atomically: every member is verified\nand either all are indexed or none."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "BeginUpload"
+            },
+            "manifest": {
+              "$ref": "#/$defs/ObjectUpload"
+            }
+          },
+          "required": [
+            "type",
+            "manifest"
+          ],
+          "description": "*(v0.2, AEVC-XCH-0007)* Start (or resume) a private staging session for a manifest."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "PutStagedChunk"
+            },
+            "manifest": {
+              "$ref": "#/$defs/Digest"
+            },
+            "index": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "bytes": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "manifest",
+            "index",
+            "bytes"
+          ],
+          "description": "*(v0.2, AEVC-XCH-0007)* Stage chunk `index` of a manifest (canonical `blob` bytes)."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "FinalizeUpload"
+            },
+            "manifest": {
+              "$ref": "#/$defs/Digest"
+            }
+          },
+          "required": [
+            "type",
+            "manifest"
+          ],
+          "description": "*(v0.2, AEVC-XCH-0007)* Admit the manifest and index its staged chunks atomically."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "AbortUpload"
+            },
+            "manifest": {
+              "$ref": "#/$defs/Digest"
+            }
+          },
+          "required": [
+            "type",
+            "manifest"
+          ],
+          "description": "*(v0.2, AEVC-XCH-0007)* End a staging session without indexing anything."
         }
       ]
     },
@@ -1494,6 +1652,9 @@
         "PROTOCOL_VERSION_UNSUPPORTED",
         "STORAGE_INTEGRITY_ERROR",
         "RECOVERY_REQUIRED",
+        "RESOURCE_LIMIT",
+        "SANDBOX_UNAVAILABLE",
+        "CONTENT_MISSING",
         "INTERNAL"
       ]
     },
@@ -1557,6 +1718,10 @@
         },
         "provenance": {
           "$ref": "#/$defs/RunProvenance"
+        },
+        "baseline_context": {
+          "description": "*(v0.2, AEVC-VRF-0007)* The Baseline context of the subject; absent on v0.1 subjects.",
+          "$ref": "#/$defs/BaselineContext"
         }
       },
       "required": [
@@ -1737,6 +1902,10 @@
         },
         "created_at": {
           "$ref": "#/$defs/Timestamp"
+        },
+        "origin": {
+          "description": "*(v0.2)* How the runtime obtained the evidence, set by the runtime only\n(AEVC-EVD-0003). Absent on v0.1 objects, which count as `REGISTERED`.",
+          "$ref": "#/$defs/EvidenceOrigin"
         }
       },
       "required": [
@@ -1768,6 +1937,21 @@
       "type": "string",
       "pattern": "^evd_[a-z2-7]{26}$",
       "description": "Typed identifier: evd_ + base32(UUIDv7)."
+    },
+    "EvidenceOrigin": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "HOST_INVOCATION",
+          "description": "Attached by a verifier during an invocation this runtime made."
+        },
+        {
+          "type": "string",
+          "const": "REGISTERED",
+          "description": "Registered by a principal (`RegisterEvidence`); its `extension` field is a claim."
+        }
+      ],
+      "description": "Runtime-derived origin of an evidence object (trust classes 2 and 3, ADR 0023)."
     },
     "Execution": {
       "type": "object",
@@ -2299,6 +2483,24 @@
         },
         "entrypoint": {
           "$ref": "#/$defs/Entrypoint"
+        },
+        "fact_namespace": {
+          "type": "string",
+          "description": "Contract 0.2: the namespace this extension's facts live in (AEVC-POL-0009); defaults to\nits ID. Must not overlap another registered extension's namespace."
+        },
+        "verifier_traits": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/VerifierTraits"
+          },
+          "description": "Contract 0.2: declared traits per verifier kind (AEVC-EXT-0014). Declarations never\ndecide retry safety; the host derives the effective side-effect class from its grants."
+        },
+        "operations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OperationDescriptor"
+          },
+          "description": "Contract 0.2: namespaced, versioned operations beyond the five v0.1 operations\n(AEVC-EXT-0017). A host offering none refuses a registration that marks one mandatory."
         }
       },
       "required": [
@@ -2552,6 +2754,59 @@
         "value"
       ]
     },
+    "InvocationProvenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "invocation_id": {
+          "type": "string"
+        },
+        "contract": {
+          "$ref": "#/$defs/ProtocolVersion"
+        },
+        "manifest_digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "artifact_digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "granted_capabilities": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HostCapability"
+          }
+        },
+        "side_effect_class": {
+          "$ref": "#/$defs/SideEffectClass"
+        },
+        "runner": {
+          "type": "string",
+          "description": "Effective runner (`unconfined-native`, `linux-bwrap`)."
+        },
+        "attempt": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "rerun_of": {
+          "type": "string"
+        },
+        "legacy_contract_0_1": {
+          "type": "boolean",
+          "description": "Contract-0.1 extensions are labelled as giving weaker guarantees."
+        }
+      },
+      "required": [
+        "invocation_id",
+        "contract",
+        "manifest_digest",
+        "artifact_digest",
+        "side_effect_class",
+        "runner",
+        "attempt"
+      ],
+      "description": "What the host actually ran for one extension invocation (AEVC-EXT-0013/0014)."
+    },
     "JournalCheckpoint": {
       "type": "object",
       "additionalProperties": false,
@@ -2756,8 +3011,27 @@
         "promotion_record",
         "receipt",
         "baseline",
-        "journal_checkpoint"
+        "journal_checkpoint",
+        "host_call_transcript",
+        "blob_manifest"
       ]
+    },
+    "ObjectUpload": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "bytes": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "digest",
+        "bytes"
+      ],
+      "description": "One member of [`Command::PutImmutableObjects`]."
     },
     "Observation": {
       "type": "object",
@@ -2826,6 +3100,60 @@
       "pattern": "^obs_[a-z2-7]{26}$",
       "description": "Typed identifier: obs_ + base32(UUIDv7)."
     },
+    "OperationDescriptor": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "namespace": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "contract_version": {
+          "type": "string"
+        },
+        "input_schema_digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "output_schema_digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "required_host_capabilities": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HostCapability"
+          }
+        },
+        "side_effect_class": {
+          "$ref": "#/$defs/OperationSideEffect"
+        },
+        "streaming": {
+          "$ref": "#/$defs/StreamingProfile",
+          "default": "none"
+        },
+        "mandatory": {
+          "type": "boolean",
+          "description": "The extension cannot work without it: a host that does not offer it refuses the\nregistration (`EXTENSION_INCOMPATIBLE`) instead of registering a degraded extension.",
+          "default": false
+        }
+      },
+      "required": [
+        "namespace",
+        "name",
+        "contract_version",
+        "side_effect_class"
+      ],
+      "description": "*(v0.2)* An extension-defined operation (AEVC-EXT-0017). Identity is\n`(namespace, name, contract_version)`; nothing is inferred from a name prefix."
+    },
+    "OperationSideEffect": {
+      "type": "string",
+      "enum": [
+        "pure",
+        "authoritative_internal",
+        "external"
+      ]
+    },
     "PackId": {
       "type": "string",
       "pattern": "^(cpk|rpk)_[a-z2-7]{26}$",
@@ -2863,6 +3191,10 @@
         "metadata": {
           "type": "object",
           "additionalProperties": true
+        },
+        "baseline_context": {
+          "description": "*(v0.2, AEVC-VRF-0007)* The Baseline the pack is built against; absent means explicitly\nnone for a protocol-0.2 request.",
+          "$ref": "#/$defs/BaselineContext"
         }
       },
       "description": "Descriptive fields shared by `CreateChangePack` and `CreateRevisionPack`."
@@ -2916,6 +3248,10 @@
         },
         "evaluated_at": {
           "$ref": "#/$defs/Timestamp"
+        },
+        "baseline_context": {
+          "description": "*(v0.2, AEVC-VRF-0007)* The Baseline context of the subject; absent on v0.1 subjects.",
+          "$ref": "#/$defs/BaselineContext"
         }
       },
       "required": [
@@ -3104,6 +3440,10 @@
         "provenance_root": {
           "$ref": "#/$defs/Digest",
           "description": "Digest of the canonical list of the candidate effects' provenance records."
+        },
+        "baseline_context": {
+          "description": "*(v0.2, AEVC-VRF-0007)* The Baseline context the pack was verified and accepted\nagainst; absent on v0.1 subjects.",
+          "$ref": "#/$defs/BaselineContext"
         }
       },
       "required": [
@@ -3227,6 +3567,10 @@
             "type": "string"
           },
           "description": "For `DEPENDENCY_CYCLE`: the minimal cycle, first node repeated at the end."
+        },
+        "outcome_unknown": {
+          "type": "boolean",
+          "description": "The runtime cannot tell whether the request's effects were committed (e.g. a replay of a\nrequest ID older than the retention horizon). Never retry automatically (v0.2)."
         }
       },
       "required": [
@@ -3291,6 +3635,14 @@
           "items": {
             "$ref": "#/$defs/Digest"
           }
+        },
+        "host_call_transcript": {
+          "description": "v0.2: digest of the contract-0.2 `apply_effect` host-call transcript (AEVC-EXT-0013).",
+          "$ref": "#/$defs/Digest"
+        },
+        "legacy_external_apply": {
+          "type": "boolean",
+          "description": "v0.2: the effect was applied by a contract-0.1 extension approved for external\n`apply_effect` capabilities (weaker guarantees, AEVC-EXT-0005)."
         }
       },
       "required": [
@@ -3600,12 +3952,23 @@
             },
             "reverse": {
               "type": "boolean"
+            },
+            "max_depth": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "limit": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
             }
           },
           "required": [
             "type",
             "node"
-          ]
+          ],
+          "description": "With `max_depth` or `limit` *(v0.2, AEVC-QRY-0006)* the result is `{nodes, truncated}`,\nbreadth-first within the caps; without either, the v0.1 unbounded array."
         },
         {
           "type": "object",
@@ -3617,6 +3980,16 @@
             },
             "node": {
               "$ref": "#/$defs/NodeRef"
+            },
+            "max_depth": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "limit": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
             }
           },
           "required": [
@@ -3686,11 +4059,23 @@
             },
             "state": {
               "$ref": "#/$defs/ExecutionState"
+            },
+            "work_unit": {
+              "$ref": "#/$defs/WorkUnitId"
+            },
+            "after": {
+              "$ref": "#/$defs/ExecutionId"
+            },
+            "limit": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
             }
           },
           "required": [
             "type"
-          ]
+          ],
+          "description": "Executions (attempts) of the Namespace. With `after` or `limit` *(v0.2,\nAEVC-EXE-0011)* the result is one keyset page `{executions, next}` ordered by the\nexecution ID's text; without either it is the v0.1 unpaged array."
         },
         {
           "type": "object",
@@ -3823,12 +4208,21 @@
             },
             "baseline": {
               "$ref": "#/$defs/BaselineId"
+            },
+            "after": {
+              "$ref": "#/$defs/Digest"
+            },
+            "limit": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
             }
           },
           "required": [
             "type",
             "baseline"
-          ]
+          ],
+          "description": "Closures: with `after` or `limit` *(v0.2, AEVC-XCH-0008)* one page `{root, objects,\nmissing, next}` in digest order; without either the v0.1 unpaged form."
         },
         {
           "type": "object",
@@ -3840,6 +4234,14 @@
             },
             "digest": {
               "$ref": "#/$defs/Digest"
+            },
+            "after": {
+              "$ref": "#/$defs/Digest"
+            },
+            "limit": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
             }
           },
           "required": [
@@ -3857,6 +4259,14 @@
             },
             "digest": {
               "$ref": "#/$defs/Digest"
+            },
+            "after": {
+              "$ref": "#/$defs/Digest"
+            },
+            "limit": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
             }
           },
           "required": [
@@ -4000,6 +4410,376 @@
           "required": [
             "type"
           ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "GetTranscript"
+            },
+            "digest": {
+              "$ref": "#/$defs/Digest"
+            }
+          },
+          "required": [
+            "type",
+            "digest"
+          ],
+          "description": "A host-call transcript with entries the caller may not read redacted (AEVC-EXT-0013)."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "GetReceipt"
+            },
+            "digest": {
+              "$ref": "#/$defs/Digest"
+            }
+          },
+          "required": [
+            "type",
+            "digest"
+          ],
+          "description": "A command receipt by digest (AEVC-AUTH-0009, v0.2). Receipts of other callers need\n`object.read`."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "ListReceipts"
+            },
+            "caller": {
+              "$ref": "#/$defs/PrincipalId"
+            },
+            "after": {
+              "$ref": "#/$defs/Digest"
+            },
+            "limit": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "description": "Receipts recorded in the Namespace, in digest order (AEVC-AUTH-0009, v0.2). Without\n`caller` (or with another caller) `object.read` is required; a page scans at most `limit`\nreceipts and returns `next` while more remain."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "ListGenerations"
+            },
+            "pack": {
+              "$ref": "#/$defs/PackId"
+            },
+            "after": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "limit": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "type",
+            "pack"
+          ],
+          "description": "*(v0.2)* The generation history of a pack in ascending order, each with the transition\nthat created it (AEVC-LIFE-0011); `next` is the cursor while more remain."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "ListManifestChunks"
+            },
+            "manifest": {
+              "$ref": "#/$defs/Digest"
+            },
+            "after": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "limit": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "type",
+            "manifest"
+          ],
+          "description": "*(v0.2, AEVC-XCH-0008)* One page of a `blob_manifest`'s chunk list, by chunk index."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "GetUpload"
+            },
+            "manifest": {
+              "$ref": "#/$defs/Digest"
+            },
+            "after": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "limit": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "type",
+            "manifest"
+          ],
+          "description": "*(v0.2, AEVC-XCH-0007)* The caller's staging session and a page of missing chunk indices."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "ListPackResults"
+            },
+            "pack": {
+              "$ref": "#/$defs/PackId"
+            },
+            "result": {
+              "$ref": "#/$defs/ResultType"
+            },
+            "generation": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "after": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "limit": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "type",
+            "pack"
+          ],
+          "description": "*(v0.2, AEVC-QRY-0001)* A pack's evidence, verifications, evaluations and decisions in\ncreation order, optionally of one type and generation."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "GetPackStatus"
+            },
+            "pack": {
+              "$ref": "#/$defs/PackId"
+            }
+          },
+          "required": [
+            "type",
+            "pack"
+          ],
+          "description": "*(v0.2, AEVC-QRY-0002)* Where a pack stands and why: decision, failed rules, staleness,\nunpromoted prerequisites."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "ListBaselines"
+            },
+            "after": {
+              "$ref": "#/$defs/BaselineId"
+            },
+            "limit": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "description": "*(v0.2, AEVC-QRY-0003)* The Namespace's Baselines, keyset-paged by ID."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "CompareBaselines"
+            },
+            "a": {
+              "$ref": "#/$defs/BaselineId"
+            },
+            "b": {
+              "$ref": "#/$defs/BaselineId"
+            }
+          },
+          "required": [
+            "type",
+            "a",
+            "b"
+          ],
+          "description": "*(v0.2, AEVC-QRY-0004)* Member and head differences between two Baselines."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "GetProjectionHealth"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "description": "*(v0.2, AEVC-QRY-0005)* Health of the derived indexes."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "ListChangePacks"
+            },
+            "state": {
+              "$ref": "#/$defs/PackState"
+            },
+            "after": {
+              "type": "string"
+            },
+            "limit": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "authoritative": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "description": "*(v0.2, AEVC-LIFE-0012)* ChangePacks, optionally of one state, paged by pack ID. Served\nfrom the derived index when usable, otherwise (or with `authoritative`) by scanning the\nauthoritative packs; the result names which (`index`). Presentation only."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "GetOperationStatus"
+            },
+            "request": {
+              "$ref": "#/$defs/RequestId"
+            },
+            "caller": {
+              "$ref": "#/$defs/PrincipalId"
+            },
+            "execution": {
+              "$ref": "#/$defs/ExecutionId"
+            },
+            "invocation": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "description": "*(v0.2, AEVC-QRY-0007)* Where one operation stands, read from authoritative records:\na command by `request` (of `caller`, by default the querying caller), an `execution`,\nor an external verifier `invocation`. Exactly one of the three is named."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "ListEventPage"
+            },
+            "after": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0,
+              "default": 0
+            },
+            "limit": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "kinds": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "description": "*(v0.2, AEVC-QRY-0008)* One bounded page of the journal after `after`, optionally of\nsome event `kinds`: `{events, next, head, complete, scanned}`. At most `limit` events are\nreturned and at most the runtime's event-scan budget is read; `next` is the resume\ncursor and `complete` says whether it reached `head`."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "ListEvidenceReferences"
+            },
+            "evidence": {
+              "$ref": "#/$defs/Digest"
+            },
+            "after": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "limit": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "type",
+            "evidence"
+          ],
+          "description": "*(v0.2, AEVC-QRY-0010)* The recorded results that cite an evidence object, read from\nthe typed records of its subject pack, keyset-paged by result sequence."
         }
       ]
     },
@@ -4159,6 +4939,16 @@
       ],
       "description": "Selects resources a grant applies to. `kind` is an exact kind, `*`, or a `prefix.*`\npattern; `locator_prefix` further restricts locators."
     },
+    "ResultType": {
+      "type": "string",
+      "enum": [
+        "evidence",
+        "verification",
+        "evaluation",
+        "decision"
+      ],
+      "description": "The type of a pack result (`ListPackResults`)."
+    },
     "RevisionInfo": {
       "type": "object",
       "additionalProperties": false,
@@ -4246,6 +5036,10 @@
         },
         "runtime_instance": {
           "$ref": "#/$defs/RuntimeInstanceId"
+        },
+        "invocation": {
+          "description": "v0.2 invocation record (AEVC-EXT-0014): absent on v0.1 results.",
+          "$ref": "#/$defs/InvocationProvenance"
         }
       },
       "required": [
@@ -4333,6 +5127,21 @@
         "sealed_at"
       ]
     },
+    "SideEffectClass": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "none",
+          "description": "No process, network, secret or write capability was granted."
+        },
+        {
+          "type": "string",
+          "const": "external",
+          "description": "Anything else: an external side effect may have happened."
+        }
+      ],
+      "description": "Side-effect class of a verifier invocation (AEVC-EXT-0014)."
+    },
     "Signature": {
       "type": "string",
       "pattern": "^[A-Za-z0-9_-]{86}$",
@@ -4371,6 +5180,13 @@
         "signature"
       ],
       "description": "A grant plus the issuer's Ed25519 signature over `canonical(body)` in the `grant` domain."
+    },
+    "StreamingProfile": {
+      "type": "string",
+      "enum": [
+        "none",
+        "bounded_stream"
+      ]
     },
     "Timestamp": {
       "type": "string",
@@ -4453,6 +5269,14 @@
         },
         "provenance": {
           "$ref": "#/$defs/RunProvenance"
+        },
+        "remediation_subject": {
+          "description": "v0.2: the remediation-subject digest the verifier echoed (AEVC-LIFE-0010).",
+          "$ref": "#/$defs/Digest"
+        },
+        "baseline_context": {
+          "description": "*(v0.2, AEVC-VRF-0007)* The Baseline context of the subject; absent on v0.1 subjects.",
+          "$ref": "#/$defs/BaselineContext"
         }
       },
       "required": [
@@ -4491,6 +5315,22 @@
         "kind",
         "status"
       ]
+    },
+    "VerifierTraits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "remediation_capable": {
+          "type": "boolean",
+          "description": "The verifier accepts a `remediation_subject` and echoes its digest (AEVC-LIFE-0010)."
+        },
+        "side_effect_class": {
+          "$ref": "#/$defs/SideEffectClass",
+          "description": "Declared class; informative only (the host decides from its grants).",
+          "default": "external"
+        }
+      },
+      "description": "Contract 0.2 per-verifier-kind declarations."
     },
     "VersionRange": {
       "type": "object",

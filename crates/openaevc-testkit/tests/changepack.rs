@@ -149,6 +149,7 @@ fn sealed_pack_requires_reopen_which_bumps_generation() {
         .cmd(Command::ReopenChangePack {
             pack: p,
             expected_generation: 1,
+            baseline_context: None,
         })
         .unwrap();
     let reopened = pack(&h, &root, ns, p);
@@ -188,7 +189,8 @@ fn invalid_transitions_are_rejected() {
     assert_eq!(
         c.cmd(Command::ReopenChangePack {
             pack: p,
-            expected_generation: 1
+            expected_generation: 1,
+            baseline_context: None,
         })
         .unwrap_err()
         .code,
@@ -219,6 +221,7 @@ fn invalid_transitions_are_rejected() {
         Command::ReopenChangePack {
             pack: p,
             expected_generation: 1,
+            baseline_context: None,
         },
         Command::AbandonChangePack {
             pack: p,
@@ -274,7 +277,8 @@ fn quarantine_blocks_and_release_restores() {
     assert_eq!(
         c.cmd(Command::ReopenChangePack {
             pack: p,
-            expected_generation: 1
+            expected_generation: 1,
+            baseline_context: None,
         })
         .unwrap_err()
         .code,
@@ -344,6 +348,8 @@ fn cross_pack_dependencies_drive_readiness() {
         .query(Query::GetDependencyClosure {
             node: NodeRef::from(wb),
             reverse: false,
+            max_depth: None,
+            limit: None,
         })
         .unwrap();
     assert_eq!(closure, json!([wa.to_string()]));
@@ -352,6 +358,8 @@ fn cross_pack_dependencies_drive_readiness() {
         .query(Query::GetDependencyClosure {
             node: NodeRef::from(wa),
             reverse: true,
+            max_depth: None,
+            limit: None,
         })
         .unwrap();
     assert_eq!(rev, json!([wb.to_string()]));
@@ -359,6 +367,8 @@ fn cross_pack_dependencies_drive_readiness() {
         .client(&root, ns)
         .query(Query::GetAffectedNodes {
             node: NodeRef::from(a),
+            max_depth: None,
+            limit: None,
         })
         .unwrap();
     assert!(affected

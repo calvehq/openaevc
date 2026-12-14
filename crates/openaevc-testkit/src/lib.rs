@@ -131,6 +131,15 @@ impl Harness {
         clock: FixedClock,
         f: impl FnOnce(&mut RuntimeConfig),
     ) -> Self {
+        Self::try_build(store, clock, f).expect("runtime opens")
+    }
+
+    /// [`Harness::build`] that reports a refused startup instead of panicking.
+    pub fn try_build(
+        store: Arc<dyn Store>,
+        clock: FixedClock,
+        f: impl FnOnce(&mut RuntimeConfig),
+    ) -> Result<Self, ProtocolError> {
         let admin = admin_identity();
         let mut config = RuntimeConfig {
             admins: vec![Admin {
@@ -148,13 +157,13 @@ impl Harness {
             signer: Arc::new(runtime_key()),
             runtime_principal: "pri_agjdus24nvyadaareizuivlgp4".parse().expect("valid id"),
         };
-        let rt = Arc::new(Runtime::open(deps, config).expect("runtime opens"));
-        Harness {
+        let rt = Arc::new(Runtime::open(deps, config)?);
+        Ok(Harness {
             rt,
             clock,
             admin,
             ids,
-        }
+        })
     }
 
     pub fn client(&self, who: &Identity, ns: NamespaceId) -> Client<'_> {
@@ -375,6 +384,7 @@ impl std::fmt::Debug for Extensions {
 }
 
 pub const FIXTURE_MODES: &[&str] = &[
+    "stream",
     "well-behaved",
     "undeclared-resource",
     "undeclared-process",
@@ -382,48 +392,128 @@ pub const FIXTURE_MODES: &[&str] = &[
     "invalid-frame",
     "wrong-digest",
     "slow",
+    "slow-handshake",
+    "silent",
+    "bad-hello",
+    "reserved-fact-id",
+    "evidence-echo",
+    "evidence-flood",
     "incompatible",
     "crash",
+    "partial",
     "probe",
     "detached-child",
     "no-read",
     "wants-unsupported",
     "kind-thief",
     "upgrade",
+    "fact-forger",
+    "fact-forger-nested",
+    "reserved-name",
+    "transcript",
+    "transcript-greedy",
+    "transcript-proc",
+    "legacy-0-1",
+    "marker",
+    "escape",
+    "fact-ns",
+    "remediator",
+    "conflict-unknown",
+    "attestation",
+    "hog",
+    "burn",
+    "wrong-id",
+    "op-mandatory",
+    "op-optional",
+    "adapter",
+    "adapter-readonly",
 ];
 
 /// Builds the extension packages once per test process and returns the target directory.
 fn built_extensions() -> &'static Path {
     static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
-        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-        let mut cmd = std::process::Command::new(cargo);
-        cmd.arg("build");
-        // Build in the test binary's profile so the binaries land in its target dir.
-        if !cfg!(debug_assertions) {
-            cmd.arg("--release");
-        }
-        let status = cmd
-            .args([
-                "-q",
+        // Two builds, not one: building the example together with the extensions would unify
+        // features on their shared `openaevc` dependency and link the runtime into every
+        // extension (35 MB -> 97 MB debug), slowing extension startup under I/O load.
+        for packages in [
+            &[
                 "-p",
                 "openaevc-ext-reference-kv",
                 "-p",
                 "openaevc-ext-reference-null",
                 "-p",
                 "openaevc-ext-conformance-fixtures",
-            ])
-            .status()
-            .expect("run cargo build for extensions");
-        assert!(status.success(), "building extensions failed");
+            ][..],
+            &[
+                "-p",
+                "openaevc-examples",
+                "--bin",
+                "openaevc-example-inventory-ledger",
+            ],
+        ] {
+            let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+            let mut cmd = std::process::Command::new(cargo);
+            cmd.args(["build", "-q"]);
+            // Build in the test binary's profile so the binaries land in its target dir.
+            if !cfg!(debug_assertions) {
+                cmd.arg("--release");
+            }
+            let status = cmd
+                .args(packages)
+                .status()
+                .expect("run cargo build for extensions");
+            assert!(status.success(), "building extensions failed: {packages:?}");
+        }
         // <target>/<profile>/deps/<test-binary> -> <target>/<profile>
         let exe = std::env::current_exe().expect("current exe");
-        exe.parent()
+        let dir = exe
+            .parent()
             .and_then(|p| p.parent())
             .expect("target dir")
-            .to_path_buf()
+            .to_path_buf();
+        // The T1 runner fixture is a guest module (needs `rustup target add
+        // wasm32-unknown-unknown`; a missing target fails here rather than skipping tests).
+        let manifest =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions/wasm-fixture/Cargo.toml");
+        let wasm_target = dir.join("wasm-fixture");
+        let status =
+            std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+                .args([
+                    "build",
+                    "-q",
+                    "--release",
+                    "--target",
+                    "wasm32-unknown-unknown",
+                ])
+                .arg("--manifest-path")
+                .arg(&manifest)
+                .arg("--target-dir")
+                .arg(&wasm_target)
+                // openaevc pulls getrandom 0.4, which needs an explicit backend on
+                // wasm32-unknown-unknown; a guest has no entropy source and never needs one.
+                // RUSTFLAGS (not the per-target variable, which RUSTFLAGS would override) keeps
+                // any flags the caller set, such as CI's `-D warnings`.
+                .env(
+                    "RUSTFLAGS",
+                    format!(
+                        "{} --cfg getrandom_backend=\"unsupported\"",
+                        std::env::var("RUSTFLAGS").unwrap_or_default()
+                    ),
+                )
+                .env_remove("CARGO_ENCODED_RUSTFLAGS")
+                .status()
+                .expect("run cargo build for the WASM fixture");
+        assert!(
+            status.success(),
+            "building the WASM fixture failed (is the wasm32-unknown-unknown target installed?)"
+        );
+        dir
     })
 }
+
+/// File name of the installed T1 (WASM) runner fixture.
+pub const WASM_FIXTURE: &str = "conformance-fixture-wasm.wasm";
 
 /// Installs a built binary under a new name. A hard link avoids rewriting ~30 MB per binary per
 /// test: copying every fixture for every test saturated disk I/O under parallel tests and made
@@ -435,13 +525,18 @@ fn link_or_copy(from: &Path, to: &Path) {
 }
 
 impl Extensions {
-    /// Installs `openaevc-ext-reference-kv`, `openaevc-ext-reference-null` and every
+    /// Installs `openaevc-ext-reference-kv`, `openaevc-ext-reference-null`, the
+    /// `inventory-ledger` example (Scenario O) and every
     /// `conformance-fixture-<mode>` into a fresh directory.
     pub fn install() -> Self {
         let target = built_extensions();
         let dir = tempfile::tempdir().expect("tempdir");
         let exe = std::env::consts::EXE_SUFFIX;
-        for name in ["openaevc-ext-reference-kv", "openaevc-ext-reference-null"] {
+        for name in [
+            "openaevc-ext-reference-kv",
+            "openaevc-ext-reference-null",
+            "openaevc-example-inventory-ledger",
+        ] {
             link_or_copy(
                 &target.join(format!("{name}{exe}")),
                 &dir.path().join(format!("{name}{exe}")),
@@ -453,11 +548,19 @@ impl Extensions {
                 &dir.path().join(format!("conformance-fixture-{mode}{exe}")),
             );
         }
+        link_or_copy(
+            &target
+                .join("wasm-fixture/wasm32-unknown-unknown/release/openaevc_ext_wasm_fixture.wasm"),
+            &dir.path().join(WASM_FIXTURE),
+        );
         Extensions { dir }
     }
 
     /// Entrypoint name (relative to the extension directory) of an installed binary.
     pub fn entrypoint(name: &str) -> String {
+        if name.ends_with(".wasm") {
+            return name.to_owned();
+        }
         format!("{name}{}", std::env::consts::EXE_SUFFIX)
     }
 
@@ -490,6 +593,8 @@ impl Harness {
                 entrypoint: Extensions::entrypoint(name),
                 artifact_digest: ext.digest(name),
                 approved_host_capabilities: HostCapability::ALL.to_vec(),
+                legacy_external_apply: false,
+                approve_unconfined: true,
             })
             .expect("register extension")
     }
@@ -721,6 +826,7 @@ impl openaevc::execution::ExecutionSession for ClientSession<'_> {
             execution: self.execution,
             lease: self.lease,
             effect,
+            idempotency_key: None,
         })?;
         Ok(r.result.state.as_deref() == Some("APPLIED"))
     }
@@ -734,6 +840,7 @@ impl openaevc::execution::ExecutionSession for ClientSession<'_> {
             blob: None,
             related_resources: vec![],
             related_effects: vec![],
+            blob_ref: None,
         })?;
         Ok(receipt_id(&r))
     }
@@ -801,6 +908,7 @@ impl Harness {
             verifier: verifier.into(),
             config: Some(config),
             evidence: vec![],
+            rerun_of: None,
         })
     }
 
