@@ -1047,11 +1047,14 @@ impl Classification {
         if let Some(d) = std::env::var_os("OPENAEVC_DAEMON_LOG_DIR") {
             let d = PathBuf::from(d);
             let _ = std::fs::create_dir_all(&d);
-            let file = d.join("frozen-classification.txt");
-            let mut prior = std::fs::read_to_string(&file).unwrap_or_default();
-            prior.push_str(&line);
-            prior.push('\n');
-            let _ = std::fs::write(file, prior);
+            // Append in one write: the suites and the SDK tests report concurrently.
+            let _ = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(d.join("frozen-classification.txt"))
+                .and_then(|mut f| {
+                    std::io::Write::write_all(&mut f, format!("{line}\n").as_bytes())
+                });
         }
     }
 }
