@@ -17,6 +17,14 @@ pub fn resident_bytes(pid: u32) -> Option<u64> {
     imp::resident_bytes(pid).filter(|b| *b > 0)
 }
 
+/// macOS only: the process's physical footprint (`proc_pid_rusage` `ri_phys_footprint`), the
+/// measure Apple's tools report. Unlike the resident size it drops when the allocator marks freed
+/// memory reusable, which macOS's malloc does instead of unmapping it. `None` elsewhere and when
+/// unreadable. Diagnostic: no bound is asserted on it.
+pub fn footprint_bytes(pid: u32) -> Option<u64> {
+    imp::footprint_bytes(pid).filter(|b| *b > 0)
+}
+
 /// `(pid, executable path)` of every process whose executable this process can see; `None` if
 /// the list cannot be read. Paths are as the OS reports them (symlinks resolved on macOS, long
 /// names on Windows); compare with [`same_prefix`].
@@ -66,6 +74,10 @@ pub fn prefix_spellings(prefix: &std::path::Path) -> Vec<std::path::PathBuf> {
 
 #[cfg(target_os = "linux")]
 mod imp {
+    pub fn footprint_bytes(_: u32) -> Option<u64> {
+        None
+    }
+
     pub fn resident_bytes(pid: u32) -> Option<u64> {
         let s = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
         let kib: u64 = s
@@ -96,6 +108,19 @@ mod imp {
 #[cfg(target_os = "macos")]
 mod imp {
     use std::ffi::c_void;
+
+    pub fn footprint_bytes(pid: u32) -> Option<u64> {
+        let mut info: libc::rusage_info_v2 = unsafe { std::mem::zeroed() };
+        // SAFETY: `info` is a writable `rusage_info_v2`, the struct `RUSAGE_INFO_V2` fills.
+        let rc = unsafe {
+            libc::proc_pid_rusage(
+                pid as libc::c_int,
+                libc::RUSAGE_INFO_V2,
+                (&mut info as *mut libc::rusage_info_v2).cast(),
+            )
+        };
+        (rc == 0).then_some(info.ri_phys_footprint)
+    }
 
     pub fn resident_bytes(pid: u32) -> Option<u64> {
         let mut info: libc::proc_taskinfo = unsafe { std::mem::zeroed() };
@@ -174,6 +199,10 @@ mod imp {
         (!h.is_null()).then_some(Owned(h))
     }
 
+    pub fn footprint_bytes(_: u32) -> Option<u64> {
+        None
+    }
+
     pub fn resident_bytes(pid: u32) -> Option<u64> {
         let h = open(pid)?;
         let mut c: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
@@ -217,6 +246,9 @@ mod imp {
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 mod imp {
+    pub fn footprint_bytes(_: u32) -> Option<u64> {
+        None
+    }
     pub fn resident_bytes(_: u32) -> Option<u64> {
         None
     }
@@ -231,26 +263,92 @@ mod tests {
 
     const MIB: u64 = 1 << 20;
 
-    /// Allocating and touching 128 MiB raises this process's resident memory by most of it, and
-    /// freeing it is visible as a lower reading than the touched peak (the measure is current).
+    /// 128 MiB mapped directly from the OS (not through the allocator, which may keep freed
+    /// memory resident: macOS's malloc does), touched page by page.
+    struct Region {
+        ptr: *mut u8,
+        len: usize,
+    }
+
+    impl Region {
+        #[cfg(unix)]
+        fn map(len: usize) -> Self {
+            // SAFETY: an anonymous private mapping; the result is checked.
+            let p = unsafe {
+                libc::mmap(
+                    std::ptr::null_mut(),
+                    len,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_PRIVATE | libc::MAP_ANON,
+                    -1,
+                    0,
+                )
+            };
+            assert_ne!(p, libc::MAP_FAILED);
+            Region { ptr: p.cast(), len }
+        }
+
+        #[cfg(windows)]
+        fn map(len: usize) -> Self {
+            use windows_sys::Win32::System::Memory::*;
+            // SAFETY: a fresh committed region; the result is checked.
+            let p = unsafe {
+                VirtualAlloc(
+                    std::ptr::null(),
+                    len,
+                    MEM_COMMIT | MEM_RESERVE,
+                    PAGE_READWRITE,
+                )
+            };
+            assert!(!p.is_null());
+            Region { ptr: p.cast(), len }
+        }
+
+        fn touch(&self) {
+            for i in (0..self.len).step_by(4096) {
+                // SAFETY: `i < len`, inside the writable mapping.
+                unsafe { self.ptr.add(i).write_volatile(1) };
+            }
+        }
+    }
+
+    impl Drop for Region {
+        fn drop(&mut self) {
+            // SAFETY: the mapping created by `map`, released once.
+            #[cfg(unix)]
+            unsafe {
+                libc::munmap(self.ptr.cast(), self.len);
+            }
+            #[cfg(windows)]
+            unsafe {
+                windows_sys::Win32::System::Memory::VirtualFree(
+                    self.ptr.cast(),
+                    0,
+                    windows_sys::Win32::System::Memory::MEM_RELEASE,
+                );
+            }
+        }
+    }
+
+    /// Touching 128 MiB raises this process's resident memory by most of it, and releasing the
+    /// pages lowers it again: the reading is current, not a peak.
     #[test]
     fn a_controlled_allocation_is_measured() {
         let me = std::process::id();
         let before = resident_bytes(me).expect("own resident memory");
-        assert!(before > 0);
-        let mut v = vec![0u8; (128 * MIB) as usize];
-        for i in (0..v.len()).step_by(4096) {
-            v[i] = 1;
-        }
-        std::hint::black_box(&v);
+        let region = Region::map((128 * MIB) as usize);
+        region.touch();
         let during = resident_bytes(me).unwrap();
         assert!(
             during >= before + 96 * MIB,
             "before {before} during {during}"
         );
-        drop(v);
+        drop(region);
         let after = resident_bytes(me).unwrap();
-        assert!(after < during, "during {during} after {after}");
+        assert!(
+            after + 64 * MIB <= during,
+            "during {during} after {after}: not a current reading"
+        );
     }
 
     /// Another process is measured by its PID, and a PID that names no process reads as `None`.
