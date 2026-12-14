@@ -18,7 +18,7 @@
 //! Contract-0.2 and runner modes (D4): `transcript` (an effect kind whose `apply_effect` reads
 //! its target, the clock and 16 random bytes), `transcript-greedy` (asks for 5 KiB of entropy),
 //! `transcript-proc` (calls `process.execute` from `apply_effect`), `legacy-0-1` (contract 0.1
-//! only; `apply_effect` runs `/bin/true` through `process.execute`), `marker` (a verifier that
+//! only; `apply_effect` runs `/bin/sh -c 'exit 0'` through `process.execute`), `marker` (a verifier that
 //! touches the file named by config `marker` through `process.execute`, then exits without
 //! answering when config `crash` is true, or waits config `hang_ms` before answering), `escape` (a verifier
 //! reporting whether it can write its own directory or open a network connection), `fact-ns`
@@ -347,8 +347,9 @@ impl Extension for Fixture {
                         }
                         _ => {
                             let r = host.call(HostCall::ProcessExecute {
-                                program: "/bin/true".into(),
-                                args: vec![],
+                                // `/bin/sh` exists on Linux and macOS; `/bin/true` not on macOS.
+                                program: "/bin/sh".into(),
+                                args: vec!["-c".into(), "exit 0".into()],
                                 timeout_ms: 5_000,
                             })?;
                             serde_json::json!({"ran": r})
