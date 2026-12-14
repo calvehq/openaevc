@@ -7,7 +7,12 @@ Passes only when the shards, together, classify every catalog mutant exactly onc
 head and one tree, each shard complete with every baseline passed and exercised, every mutant
 restored, and every mutant KILLED, or SURVIVED with an `equivalent` proof in the catalog.
 TIMEOUT, INVALID, FAILED_OTHERWISE and unexplained survivors fail the run.
+
+Each shard's `identity.json` (identity.py, next to its report) must name the expected candidate as
+both the requested and the checked-out commit, with one Git tree, this catalog, one toolchain and
+one workflow run, and the shards must be exactly 0..N-1, each once.
 """
+import hashlib
 import json
 import os
 import sys
@@ -17,6 +22,38 @@ from pathlib import Path
 CATALOG = Path(__file__).with_name("catalog.toml")
 
 
+def identity_problems(head, paths):
+    """Every shard tested `head`, from one tree, catalog, toolchain and run; shards 0..N-1 once."""
+    problems, ids = [], []
+    for p in paths:
+        f = Path(p).with_name("identity.json")
+        if not f.is_file():
+            problems.append(f"{p}: no identity.json")
+            continue
+        ids.append((p, json.loads(f.read_text())))
+    catalog_sha = hashlib.sha256(CATALOG.read_bytes()).hexdigest()
+    for p, i in ids:
+        if i.get("candidate") != head or i.get("checked_out_commit") != head:
+            problems.append(f"{p}: candidate {i.get('candidate')} / checked out "
+                            f"{i.get('checked_out_commit')}, not {head}")
+        if i.get("checked_out_tree") != i.get("candidate_tree"):
+            problems.append(f"{p}: checked-out tree is not the candidate's tree")
+        if i.get("catalog_sha256") != catalog_sha:
+            problems.append(f"{p}: ran a different catalog")
+    for key, what in (("candidate_tree", "trees"), ("toolchain", "toolchains"), ("shards", "shard counts")):
+        if len({json.dumps(i.get(key), sort_keys=True) for _, i in ids}) > 1:
+            problems.append(f"shards recorded different {what}")
+    runs = {(i.get("workflow") or {}).get("GITHUB_RUN_ID") for _, i in ids}
+    if len(runs) > 1:
+        problems.append(f"shards come from different workflow runs: {sorted(map(str, runs))}")
+    if ids:
+        n = ids[0][1].get("shards")
+        got = sorted(i.get("shard") for _, i in ids)
+        if not isinstance(n, int) or got != list(range(n)):
+            problems.append(f"shards {got} are not exactly 0..{n}-1 once each")
+    return problems
+
+
 def main():
     head, paths = sys.argv[1], sys.argv[2:]
     catalog = {m["id"]: m for m in tomllib.loads(CATALOG.read_text())["mutant"]}
@@ -24,6 +61,7 @@ def main():
     if not paths:
         problems.append("no shard reports")
     reports = [(p, json.loads(Path(p).read_text())) for p in paths]
+    problems += identity_problems(head, paths)
     for p, r in reports:
         if r.get("head") != head:
             problems.append(f"{p}: head {r.get('head')} is not {head}")
