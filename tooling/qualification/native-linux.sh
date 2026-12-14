@@ -88,6 +88,7 @@ stage startup BENCH_SCALES=1000,10000,100000 BENCH_OUT=$out/startup.jsonl -- car
 stage sdk -- bash -c 'set -e; (cd sdk/typescript && npm ci && npm run typecheck && npm test && npm run build); (cd sdk/python && python3 -m unittest discover -s tests -p "test_*.py"); (cd sdk/go && go vet ./... && go test ./...)'
 stage coverage -- bash -c 'python3 tooling/release-check/coverage.py && python3 tooling/release-check/check.py --markers'
 stage checks -- bash -c 'set -e; cargo fmt --all --check; cargo clippy --workspace --all-targets --all-features --locked -- -D warnings; cargo run -q --locked -p generate-schemas -- --check; cargo run -q --locked -p generate-sdks -- --check; cargo run -q --locked -p fixture-builder -- --check'
+stage docs RUSTDOCFLAGS=-Dwarnings -- bash -c 'set -e; cargo doc --workspace --no-deps --locked; cargo doc -p openaevc --no-default-features --no-deps --locked'
 stage msrv -- cargo +1.89 check --workspace --locked
 # cargo-deny (advisories, licenses, bans, sources) as in .github/workflows/security.yml; a missing tool is a failed stage, not a skip.
 stage audit -- cargo deny --locked check
