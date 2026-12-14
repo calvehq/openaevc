@@ -18,8 +18,8 @@
 //! Contract-0.2 and runner modes (D4): `transcript` (an effect kind whose `apply_effect` reads
 //! its target, the clock and 16 random bytes), `transcript-greedy` (asks for 5 KiB of entropy),
 //! `transcript-proc` (calls `process.execute` from `apply_effect`), `legacy-0-1` (contract 0.1
-//! only; `apply_effect` runs `/bin/sh -c 'exit 0'` through `process.execute`), `marker` (a verifier that
-//! touches the file named by config `marker` through `process.execute`, then exits without
+//! only; `apply_effect` runs the helper `exit 0` through `process.execute`), `marker` (a verifier that
+//! creates the file named by config `marker` by running the helper `touch` through `process.execute`, then exits without
 //! answering when config `crash` is true, or waits config `hang_ms` before answering), `escape` (a verifier
 //! reporting whether it can write its own directory or open a network connection), `fact-ns`
 //! (declares `fact_namespace` `org.openaevc.conformance.fact-forger`) and `remediator` (a
@@ -39,6 +39,10 @@
 //! (the generic adapter contract of `spec/adapters.md` over a versioned key/value tree held in
 //! `adapter-state.json` in the working directory; the read-only variant declares neither
 //! `publish` nor `reconcile`).
+//!
+//! Helper: run as `<fixture> --openaevc-fixture-helper exit <code>` or `… touch <path>`, the
+//! binary is the program that `legacy-0-1` and `marker` launch through `process.execute`: a real,
+//! separate process on every supported OS, with no dependency on `/bin/sh` or `touch`.
 #![forbid(unsafe_code)]
 
 use std::io::Write;
@@ -346,10 +350,10 @@ impl Extension for Fixture {
                             serde_json::json!({})
                         }
                         _ => {
+                            let (program, args) = helper(&["exit", "0"]);
                             let r = host.call(HostCall::ProcessExecute {
-                                // `/bin/sh` exists on Linux and macOS; `/bin/true` not on macOS.
-                                program: "/bin/sh".into(),
-                                args: vec!["-c".into(), "exit 0".into()],
+                                program,
+                                args,
                                 timeout_ms: 5_000,
                             })?;
                             serde_json::json!({"ran": r})
@@ -462,9 +466,10 @@ impl Extension for Fixture {
                     .and_then(Value::as_str)
                     .unwrap_or("/nonexistent/marker")
                     .to_owned();
+                let (program, args) = helper(&["touch", &path]);
                 host.call(HostCall::ProcessExecute {
-                    program: "/usr/bin/touch".into(),
-                    args: vec![path],
+                    program,
+                    args,
                     timeout_ms: 5_000,
                 })?;
                 // `crash`: the side effect happened, then the process dies before answering.
@@ -686,7 +691,42 @@ impl Extension for Fixture {
     }
 }
 
+/// The flag selecting the helper; no extension entrypoint passes it.
+const HELPER: &str = "--openaevc-fixture-helper";
+
+/// The `process.execute` program and arguments that run this executable as the helper. The host
+/// runs `process.execute` outside any sandbox; under bubblewrap the registered path is the same
+/// file the host sees.
+fn helper(args: &[&str]) -> (String, Vec<String>) {
+    let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned());
+    let mut argv = vec![HELPER.to_owned()];
+    argv.extend(args.iter().map(|a| (*a).to_owned()));
+    (exe.unwrap_or_default(), argv)
+}
+
+/// The helper: `exit <code>` exits with that code; `touch <path>` creates the file (like
+/// `touch`, it keeps an existing one) and exits 0, or 1 if it cannot.
+fn run_helper(args: &[String]) -> std::process::ExitCode {
+    match args {
+        [cmd, code] if cmd == "exit" => {
+            std::process::ExitCode::from(code.parse::<u8>().unwrap_or(1))
+        }
+        [cmd, path] if cmd == "touch" => {
+            let made = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path);
+            std::process::ExitCode::from(u8::from(made.is_err()))
+        }
+        _ => std::process::ExitCode::from(2),
+    }
+}
+
 fn main() -> std::process::ExitCode {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    if argv.first().map(String::as_str) == Some(HELPER) {
+        return run_helper(&argv[1..]);
+    }
     let exe = std::env::current_exe().ok();
     let name = exe
         .as_ref()
