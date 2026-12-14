@@ -15,7 +15,8 @@ fn a_reopen_is_not_refused_by_children_spawned_meanwhile() {
             let stop = stop.clone();
             std::thread::spawn(move || {
                 while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                    let _ = std::process::Command::new("/bin/true").status();
+                    // This test binary, in a mode that exits at once: a real child on every OS.
+                    sleeper().status().expect("spawn a child");
                 }
             })
         })
@@ -28,7 +29,98 @@ fn a_reopen_is_not_refused_by_children_spawned_meanwhile() {
     assert_eq!(refused, 0, "reopens refused while children were spawned");
 }
 
+/// A child process of this test binary running `sleeper_child`: it exits at once unless
+/// `AEVC_CTL_DIR` is set.
+fn sleeper() -> std::process::Command {
+    let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+    cmd.args(["--exact", "sleeper_child", "--ignored", "--test-threads=1"])
+        .env_remove("AEVC_CTL_DIR")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    cmd
+}
+
+/// Child mode: with `AEVC_CTL_DIR` set, writes `alive`, waits (at most 60 s) for `stop`, then
+/// writes `done`. Without it, exits at once.
+#[test]
+#[ignore = "run as a child process by the tests of this file"]
+fn sleeper_child() {
+    let Ok(ctl) = std::env::var("AEVC_CTL_DIR") else {
+        return;
+    };
+    let ctl = std::path::Path::new(&ctl);
+    std::fs::write(ctl.join("alive"), b"").unwrap();
+    let start = std::time::Instant::now();
+    while !ctl.join("stop").exists() && start.elapsed() < std::time::Duration::from_secs(60) {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    std::fs::write(ctl.join("done"), b"").unwrap();
+}
+
+/// Child mode: opens the root named by `AEVC_PROBE_ROOT` as owner, starts a `sleeper_child`
+/// that outlives it, and exits without closing the store, so nothing unlocks explicitly.
+#[test]
+#[ignore = "run as a child process by a_child_outliving_a_dead_owner_does_not_hold_the_lock"]
+fn owner_child() {
+    use openaevc::store::{SqliteOptions, SqliteStore};
+    let (Ok(root), Ok(ctl)) = (
+        std::env::var("AEVC_PROBE_ROOT"),
+        std::env::var("AEVC_CTL_DIR"),
+    ) else {
+        return;
+    };
+    let store = SqliteStore::open(std::path::Path::new(&root), SqliteOptions::default()).unwrap();
+    sleeper().env("AEVC_CTL_DIR", ctl).spawn().unwrap();
+    std::mem::forget(store);
+    std::process::exit(0);
+}
+
+/// The portable form of the guarantee below: a child spawned while the store is open holds no
+/// copy of the writer lock. The owner dies without unlocking while its child lives on; the
+/// root must reopen at once. A child that inherited the lock would keep it (CONFLICT).
+#[test]
+fn a_child_outliving_a_dead_owner_does_not_hold_the_lock() {
+    use openaevc::store::{SqliteOptions, SqliteStore};
+    let dir = tempfile::tempdir().unwrap();
+    let ctl = tempfile::tempdir().unwrap();
+    drop(SqliteStore::open(dir.path(), SqliteOptions::create()).unwrap());
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "owner_child", "--ignored", "--test-threads=1"])
+        .env("AEVC_PROBE_ROOT", dir.path())
+        .env("AEVC_CTL_DIR", ctl.path())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success(), "owner child: {status}");
+    let wait = |name: &str| {
+        let start = std::time::Instant::now();
+        while !ctl.path().join(name).exists() {
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(60),
+                "no {name}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    wait("alive");
+    let reopened = SqliteStore::open(dir.path(), SqliteOptions::default());
+    // The reopen happened while the child was still running.
+    let child_alive = !ctl.path().join("done").exists();
+    std::fs::write(ctl.path().join("stop"), b"").unwrap();
+    wait("done");
+    assert!(
+        child_alive,
+        "the child ended before the reopen; nothing was tested"
+    );
+    let store = reopened.unwrap_or_else(|e| panic!("refused while the child lives: {e:?}"));
+    drop(store);
+}
+
 /// The open descriptors of this process whose target is `path`.
+#[cfg(target_os = "linux")]
 fn fds_on(path: &std::path::Path) -> Vec<String> {
     std::fs::read_dir("/proc/self/fd")
         .unwrap()
@@ -41,7 +133,9 @@ fn fds_on(path: &std::path::Path) -> Vec<String> {
 }
 
 /// The store opens `runtime.lock` close-on-exec, and a child spawned while the store is open
-/// holds no copy of it once it has exec'd (Linux `/proc`).
+/// holds no copy of it once it has exec'd. This inspects the mechanism through Linux `/proc`;
+/// the portable behavior is `a_child_outliving_a_dead_owner_does_not_hold_the_lock`.
+#[cfg(target_os = "linux")]
 #[test]
 fn spawned_children_do_not_inherit_the_lock_descriptor() {
     use openaevc::store::{SqliteOptions, SqliteStore};

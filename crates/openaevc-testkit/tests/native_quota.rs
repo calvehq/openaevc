@@ -21,7 +21,13 @@ fn quota(prlimit: &str) -> NativeQuota {
     }
 }
 
+/// Enforcement is util-linux `prlimit`, the reference runtime's only quota mechanism (a host MAY
+/// configure quotas, AEVC-EXT-0015). Elsewhere the portable contract is the refusal below.
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "platform: quotas are enforced through util-linux prlimit (Linux); the portable refusal is quota_without_prlimit_refuses_to_start"
+)]
 fn over_limit_native_extensions_fail_closed() {
     assert!(
         std::path::Path::new(PRLIMIT).is_file(),
