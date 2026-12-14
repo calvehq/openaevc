@@ -24,7 +24,7 @@ A case that cannot run against a target (for example, no local extension directo
 
 ## Fixture extensions
 
-`extensions/conformance-fixtures` builds one executable whose behaviour is selected by its file name, `conformance-fixture-<mode>`: `well-behaved`, `undeclared-resource`, `undeclared-process`, `oversized`, `invalid-frame`, `wrong-digest`, `slow`, `incompatible`, `crash`, `probe`, `detached-child`, `no-read`, `wants-unsupported`, `kind-thief`, `upgrade` (`scripts/install-conformance-extensions.sh` installs them). The extension directory used for `EXTENSION_HOST` and `RUNTIME` contains these plus `openaevc-ext-reference-kv` and `openaevc-ext-reference-null`.
+`extensions/conformance-fixtures` builds one executable whose behaviour is selected by its file name, `conformance-fixture-<mode>`. The modes are those listed in `FIXTURE_MODES` (`crates/openaevc-testkit/src/lib.rs`), for example `well-behaved`, `undeclared-resource`, `crash`, `fact-forger`, `transcript` and `adapter`. `scripts/install-conformance-extensions.sh` installs every mode from that list. The extension directory used for `EXTENSION_HOST` and `RUNTIME` contains these, plus `openaevc-ext-reference-kv`, `openaevc-ext-reference-null`, the `openaevc-example-inventory-ledger` example (Scenario O) and the WASM runner fixture `conformance-fixture-wasm.wasm`.
 
 ## Reports
 
