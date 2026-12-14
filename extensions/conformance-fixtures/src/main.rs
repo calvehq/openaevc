@@ -630,12 +630,16 @@ impl Extension for Fixture {
                 .map_err(|e| WireError::new("encode", e.to_string()))
             }
             "detached-child" => {
-                // The descendant inherits stderr and outlives this process.
-                let _ = std::process::Command::new("sleep")
-                    .arg("30")
+                // The descendant inherits stderr and outlives this process. It is this executable,
+                // so it exists on every platform; a failed spawn fails the invocation rather than
+                // letting the case pass without a descendant.
+                let (program, args) = helper(&["sleep", "30"]);
+                std::process::Command::new(program)
+                    .args(args)
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
-                    .spawn();
+                    .spawn()
+                    .map_err(|e| WireError::new("spawn", e.to_string()))?;
                 pass()
             }
             "no-read" => {
@@ -705,12 +709,20 @@ fn helper(args: &[&str]) -> (String, Vec<String>) {
 }
 
 /// The helper: `exit <code>` exits with that code; `touch <path>` creates the file (like
-/// `touch`, it keeps an existing one) and exits 0, or 1 if it cannot.
+/// `touch`, it keeps an existing one) and exits 0, or 1 if it cannot; `sleep <seconds>` sleeps,
+/// then exits 0.
 fn run_helper(args: &[String]) -> std::process::ExitCode {
     match args {
         [cmd, code] if cmd == "exit" => {
             std::process::ExitCode::from(code.parse::<u8>().unwrap_or(1))
         }
+        [cmd, secs] if cmd == "sleep" => match secs.parse() {
+            Ok(s) => {
+                std::thread::sleep(std::time::Duration::from_secs(s));
+                std::process::ExitCode::SUCCESS
+            }
+            Err(_) => std::process::ExitCode::from(2),
+        },
         [cmd, path] if cmd == "touch" => {
             let made = std::fs::OpenOptions::new()
                 .create(true)

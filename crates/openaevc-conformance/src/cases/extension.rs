@@ -239,35 +239,33 @@ pub async fn limits(cx: &Ctx) -> CaseResult {
     )?;
     if limited {
         // A descendant holding the extension's output open must not keep the invocation (and
-        // the runtime) waiting.
-        if cfg!(unix) {
-            // Diagnostics only (the bound is unchanged): a well-behaved invocation timed just
-            // before is the control, so a failure shows whether the host was slow for every
-            // invocation or this one waited. The descendant sleeps 30 s, so an invocation that
-            // waited for it takes at least that long.
-            register(cx, &ns, &fixture("well-behaved")).await?;
-            let t = std::time::Instant::now();
-            verify(&ns, pack, "well-behaved").await.c()?;
-            let control = t.elapsed();
-            register(cx, &ns, &fixture("detached-child")).await?;
-            let start = std::time::Instant::now();
-            verify(&ns, pack, "detached-child").await.c()?;
-            let took = start.elapsed();
-            println!(
-                "extension.limits: detached-child invocation {} ms; well-behaved control {} ms",
+        // the runtime) waiting. Every platform: the descendant is the fixture executable itself.
+        // Diagnostics only (the bound is unchanged): a well-behaved invocation timed just
+        // before is the control, so a failure shows whether the host was slow for every
+        // invocation or this one waited. The descendant sleeps 30 s, so an invocation that
+        // waited for it takes at least that long.
+        register(cx, &ns, &fixture("well-behaved")).await?;
+        let t = std::time::Instant::now();
+        verify(&ns, pack, "well-behaved").await.c()?;
+        let control = t.elapsed();
+        register(cx, &ns, &fixture("detached-child")).await?;
+        let start = std::time::Instant::now();
+        verify(&ns, pack, "detached-child").await.c()?;
+        let took = start.elapsed();
+        println!(
+            "extension.limits: detached-child invocation {} ms; well-behaved control {} ms",
+            took.as_millis(),
+            control.as_millis()
+        );
+        ensure(
+            took < std::time::Duration::from_secs(15),
+            format!(
+                "an invocation waited for a detached descendant: {} ms (bound 15000 ms; the \
+                 descendant sleeps 30000 ms; a well-behaved invocation just before took {} ms)",
                 took.as_millis(),
                 control.as_millis()
-            );
-            ensure(
-                took < std::time::Duration::from_secs(15),
-                format!(
-                    "an invocation waited for a detached descendant: {} ms (bound 15000 ms; the \
-                     descendant sleeps 30000 ms; a well-behaved invocation just before took {} ms)",
-                    took.as_millis(),
-                    control.as_millis()
-                ),
-            )?;
-        }
+            ),
+        )?;
         Ok(())
     } else {
         Err(format!(
