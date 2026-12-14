@@ -9,7 +9,7 @@
 # runs each stage once, sequentially, with no retry, while sampling I/O, memory and CPU pressure
 # (1 s) and fsync latency on the work directory's filesystem (one 4 KiB write + fsync per second):
 #
-#   env         OS, kernel, filesystem and mount options, CPU, memory, disk, toolchain
+#   env         OS, kernel, filesystem and mount options, CPU, memory, disk, toolchains, allocator
 #   workspace   cargo test --workspace --all-features --no-fail-fast
 #   conf-local  FULL conformance in-process
 #   conf-remote FULL conformance against the daemon, with crash/restart
@@ -48,7 +48,9 @@ overlap=$(pgrep -a -f 'cargo (test|build)|rustc' | grep -v "$work" || true)
   echo "== cpu"; lscpu | grep -E 'Model name|^CPU\(s\)|Thread|Core|Socket|MHz' ; nproc
   echo "== memory"; free -h
   echo "== disks"; lsblk -o NAME,MODEL,ROTA,SIZE,TYPE,MOUNTPOINT 2>/dev/null
-  echo "== toolchain"; rustc -V; cargo -V; python3 -V; command -v bwrap || echo "bwrap missing"
+  echo "== toolchain"; rustc -V; cargo -V; python3 -V; node -v; go version; command -v bwrap || echo "bwrap missing"
+  # No crate sets a #[global_allocator]: the daemon uses the C library's malloc.
+  echo "== allocator (system malloc)"; ldd --version 2>&1 | head -1
   echo "== pressure at start"; for r in io memory cpu; do echo "$r $(head -1 /proc/pressure/$r 2>/dev/null)"; done
 } > "$out/env.txt" 2>&1
 [ -n "$overlap" ] && echo "overlapping jobs found; see env.txt" >&2
