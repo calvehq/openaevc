@@ -30,26 +30,24 @@ fn content(seed: u8, off: u64, len: usize) -> Vec<u8> {
         .collect()
 }
 
+/// Current resident memory of `pid` in bytes (Linux RSS, macOS resident size, Windows working
+/// set; `openaevc-procinfo`). `None` if unreadable, never zero.
 fn vm_rss(pid: u32) -> Option<u64> {
-    let s = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
-    let kib: u64 = s
-        .lines()
-        .find_map(|l| l.strip_prefix("VmRSS:"))?
-        .trim()
-        .trim_end_matches("kB")
-        .trim()
-        .parse()
-        .ok()?;
-    Some(kib * 1024)
+    openaevc_procinfo::resident_bytes(pid)
 }
 
-/// The process serving the target: this one in-process; for a daemon under a lifecycle
-/// controller, the process holding files open in its data root (Linux).
+/// The process serving the target: this one in-process; for a daemon, the process its
+/// lifecycle controller runs, or (Linux, other controllers) the process holding files open in
+/// its data root.
 fn serving_pid(cx: &Ctx) -> Option<u32> {
     if !cx.target.is_remote() {
         return Some(std::process::id());
     }
-    let root = std::fs::canonicalize(cx.target.lifecycle()?.data_root()).ok()?;
+    let l = cx.target.lifecycle()?;
+    if let Some(pid) = l.pid() {
+        return Some(pid);
+    }
+    let root = std::fs::canonicalize(l.data_root()).ok()?;
     for e in std::fs::read_dir("/proc").ok()?.flatten() {
         let Ok(pid) = e.file_name().to_string_lossy().parse::<u32>() else {
             continue;

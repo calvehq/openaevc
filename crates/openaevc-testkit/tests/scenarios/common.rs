@@ -7,22 +7,24 @@ use openaevc_testkit::Extensions;
 static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Processes whose executable path starts with one of `prefixes` (text, so a copy whose
-/// directory was already removed still matches). Linux only; elsewhere `None` (not checked).
+/// directory was already removed still matches), on Linux, macOS and Windows
+/// (`openaevc-procinfo`). `None` if the process list cannot be read.
 pub fn processes_under(prefixes: &[String]) -> Option<Vec<String>> {
-    if !cfg!(target_os = "linux") {
-        return None;
-    }
-    let mut found = vec![];
-    for e in std::fs::read_dir("/proc").ok()?.flatten() {
-        let Ok(exe) = std::fs::read_link(e.path().join("exe")) else {
-            continue;
-        };
-        let exe = exe.to_string_lossy().into_owned();
-        if prefixes.iter().any(|p| exe.starts_with(p.as_str())) {
-            found.push(format!("{} {exe}", e.file_name().to_string_lossy()));
-        }
-    }
-    Some(found)
+    let spellings: Vec<std::path::PathBuf> = prefixes
+        .iter()
+        .flat_map(|p| openaevc_procinfo::prefix_spellings(std::path::Path::new(p)))
+        .collect();
+    Some(
+        openaevc_procinfo::executables()?
+            .into_iter()
+            .filter(|(_, exe)| {
+                spellings
+                    .iter()
+                    .any(|p| openaevc_procinfo::same_prefix(exe, p))
+            })
+            .map(|(pid, exe)| format!("{pid} {}", exe.display()))
+            .collect(),
+    )
 }
 
 /// Runs conformance case `id` in-process (memory or SQLite store) and asserts it PASSED; then
@@ -45,9 +47,8 @@ pub async fn scenario(id: &str, sqlite: bool) {
             .into_owned(),
         ext.dir.path().to_string_lossy().into_owned(),
     ];
-    if let Some(left) = processes_under(&prefixes) {
-        assert!(left.is_empty(), "orphan extension processes: {left:?}");
-    }
+    let left = processes_under(&prefixes).expect("the process list is readable");
+    assert!(left.is_empty(), "orphan extension processes: {left:?}");
 }
 
 /// One `#[tokio::test]` per store.
@@ -67,15 +68,28 @@ macro_rules! in_process {
 }
 
 /// The cleanup check itself detects a live process under a watched prefix.
-#[cfg(target_os = "linux")]
 #[test]
 fn the_cleanup_check_sees_a_live_process() {
+    let ext = Extensions::install();
     let dir = tempfile::tempdir().unwrap();
-    let exe = dir.path().join("lingering");
-    std::fs::copy("/bin/sleep", &exe).unwrap();
-    let mut child = std::process::Command::new(&exe).arg("30").spawn().unwrap();
+    // The fixture binary named `lingering` runs as `well-behaved` and waits for its host on
+    // stdin: a live process under the watched prefix.
+    let exe = dir.path().join(Extensions::entrypoint("lingering"));
+    std::fs::copy(ext.path("conformance-fixture-well-behaved"), &exe).unwrap();
+    let mut child = std::process::Command::new(&exe)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
     let prefix = vec![dir.path().to_string_lossy().into_owned()];
-    let seen = processes_under(&prefix).unwrap();
+    let start = std::time::Instant::now();
+    let seen = loop {
+        let seen = processes_under(&prefix).unwrap();
+        if !seen.is_empty() || start.elapsed().as_secs() > 30 {
+            break seen;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
     child.kill().unwrap();
     child.wait().unwrap();
     assert_eq!(seen.len(), 1, "{seen:?}");

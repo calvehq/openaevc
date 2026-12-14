@@ -16,6 +16,11 @@ pub trait Lifecycle: Send + Sync {
     fn start(&self) -> Result<(), String>;
     /// The data root the implementation persists to (owned by the test).
     fn data_root(&self) -> &Path;
+    /// The OS process serving the target while it runs, for measurements such as Scenario K's
+    /// memory bound. `None`: not known.
+    fn pid(&self) -> Option<u32> {
+        None
+    }
 }
 
 /// The reference daemon `openaevcd run --config <config>`, launched and owned by the harness.
@@ -145,6 +150,10 @@ impl Lifecycle for ReferenceDaemon {
 
     fn start(&self) -> Result<(), String> {
         self.launch().map(drop)
+    }
+
+    fn pid(&self) -> Option<u32> {
+        self.child.lock().ok()?.as_ref().map(Child::id)
     }
 
     fn data_root(&self) -> &Path {

@@ -4,6 +4,7 @@ members = [
     "crates/openaevc",
     "crates/openaevc-conformance",
     "crates/openaevc-testkit",
+    "crates/openaevc-procinfo",
     "sdk/rust",
     "bins/openaevcd",
     "bins/openaevc-inspect",
