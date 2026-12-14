@@ -2662,8 +2662,24 @@ pub fn failure_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/sim-failures")
 }
 
-/// Persists a failing run's seed, configuration and trace, and returns the file.
+/// Persists a failing run's seed, configuration and trace, and returns the file relative to the
+/// repository root. Traces are committed, so local paths (the checkout, the home directory) are
+/// redacted from what is written and from the returned path that failure messages print.
 pub fn persist_failure(name: &str, seed: u64, detail: &str, trace: &str) -> PathBuf {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let repo = repo.canonicalize().unwrap_or(repo);
+    let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE"));
+    let redact = |s: &str| {
+        let mut s = s
+            .replace(&format!("{}/", repo.display()), "")
+            .replace(&format!("{}\\", repo.display()), "");
+        if let Ok(h) = home.as_deref() {
+            if h.len() > 1 {
+                s = s.replace(h, "~");
+            }
+        }
+        s
+    };
     let dir = failure_dir();
     std::fs::create_dir_all(&dir).expect("failure dir");
     // Never overwrite an earlier failure of the same seed (step 7g lost one that way).
@@ -2673,8 +2689,15 @@ pub fn persist_failure(name: &str, seed: u64, detail: &str, trace: &str) -> Path
         path = dir.join(format!("{name}-{seed:#x}.{n}.trace"));
         n += 1;
     }
-    std::fs::write(&path, format!("seed {seed:#x}\n{detail}\n\n{trace}")).expect("write trace");
-    path
+    std::fs::write(
+        &path,
+        redact(&format!("seed {seed:#x}\n{detail}\n\n{trace}")),
+    )
+    .expect("write trace");
+    let path = path.canonicalize().unwrap_or(path);
+    path.strip_prefix(&repo)
+        .map(Path::to_path_buf)
+        .unwrap_or(path)
 }
 
 /// A step of a fixed actor program, resolved against that actor's own knowledge when it runs.
