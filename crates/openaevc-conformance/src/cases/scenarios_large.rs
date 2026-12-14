@@ -65,44 +65,88 @@ fn serving_pid(cx: &Ctx) -> Option<u32> {
     None
 }
 
-/// Samples the RSS of `pid` every 20 ms until dropped; `peak()` is the highest sample.
+/// Samples the RSS of `pid` every 20 ms until dropped; `peak()` is the highest sample. Every
+/// sample must be readable: one failed reading makes the whole measurement unusable, so a lost
+/// sample can never pass as zero growth.
 struct RssSampler {
     stop: Arc<AtomicBool>,
     peak: Arc<AtomicU64>,
+    samples: Arc<AtomicU64>,
+    failures: Arc<AtomicU64>,
+    pid: u32,
     base: u64,
+    /// macOS physical footprint at the baseline (diagnostic only).
+    footprint: Option<u64>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl RssSampler {
     fn start(pid: u32) -> Option<Self> {
         let base = vm_rss(pid)?;
-        let (stop, peak) = (
-            Arc::new(AtomicBool::new(false)),
-            Arc::new(AtomicU64::new(base)),
+        let stop = Arc::new(AtomicBool::new(false));
+        let peak = Arc::new(AtomicU64::new(base));
+        let (samples, failures) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+        let (s, p, n, f) = (
+            stop.clone(),
+            peak.clone(),
+            samples.clone(),
+            failures.clone(),
         );
-        let (s, p) = (stop.clone(), peak.clone());
         let thread = std::thread::spawn(move || {
             while !s.load(Ordering::Relaxed) {
-                if let Some(r) = vm_rss(pid) {
-                    p.fetch_max(r, Ordering::Relaxed);
-                }
+                Self::sample(pid, &p, &n, &f);
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
         });
         Some(RssSampler {
             stop,
             peak,
+            samples,
+            failures,
+            pid,
             base,
+            footprint: openaevc_procinfo::footprint_bytes(pid),
             thread: Some(thread),
         })
     }
 
-    fn growth(mut self) -> u64 {
+    fn sample(pid: u32, peak: &AtomicU64, samples: &AtomicU64, failures: &AtomicU64) {
+        match vm_rss(pid) {
+            Some(r) => {
+                peak.fetch_max(r, Ordering::Relaxed);
+                samples.fetch_add(1, Ordering::Relaxed);
+            }
+            None => {
+                failures.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// `Ok(growth in bytes)`, or `Err` when any sample failed or none was taken after the
+    /// baseline. Both carry the base, peak and sample counts for the report.
+    fn growth(mut self) -> Result<(u64, String), String> {
+        // One final reading, so the exchange's end state is always sampled.
+        Self::sample(self.pid, &self.peak, &self.samples, &self.failures);
         self.stop.store(true, Ordering::Relaxed);
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
-        self.peak.load(Ordering::Relaxed).saturating_sub(self.base)
+        let (peak, n, f) = (
+            self.peak.load(Ordering::Relaxed),
+            self.samples.load(Ordering::Relaxed),
+            self.failures.load(Ordering::Relaxed),
+        );
+        let mut diag = format!(
+            "base {} B, peak {peak} B, {n} samples, {f} failed",
+            self.base
+        );
+        if let (Some(a), Some(b)) = (self.footprint, openaevc_procinfo::footprint_bytes(self.pid)) {
+            diag.push_str(&format!("; footprint base {a} B, end {b} B"));
+        }
+        if f > 0 || n == 0 {
+            return Err(diag);
+        }
+        Ok((peak.saturating_sub(self.base), diag))
     }
 }
 
@@ -398,15 +442,29 @@ pub async fn scenario_k(cx: &Ctx) -> CaseResult {
         "content_digest verified end to end",
     )?;
     trace(format_args!("phase.end"));
-    let growth = rss.map(RssSampler::growth);
+    let measured = rss.map(RssSampler::growth);
     println!(
-        "scenario.k: {total} bytes ({} + {} chunks); sent {} + {} chunks; serving pid {pid} RSS growth {:?} MiB",
+        "scenario.k: {total} bytes ({} + {} chunks); sent {} + {} chunks; serving pid {pid} RSS growth {:?} MiB ({})",
         mx.chunks.len(),
         mw.chunks.len(),
         ry.chunks.len(),
         rb.chunks.len(),
-        growth.map(|g| g / MIB)
+        measured.as_ref().and_then(|m| m.as_ref().ok()).map(|(g, _)| g / MIB),
+        match &measured {
+            Some(Ok((_, d)) | Err(d)) => d.as_str(),
+            None => "baseline unreadable",
+        }
     );
+    let growth = match measured {
+        Some(Ok((g, _))) => Some(g),
+        Some(Err(d)) => {
+            return Err(format!(
+                "{}RSS of pid {pid}: a sample failed ({d})",
+                crate::NOT_EXERCISED
+            ))
+        }
+        None => None,
+    };
     let memory_store = matches!(&cx.target, crate::target::Target::InProcess(t) if t.memory_store);
     match growth {
         // The in-memory store keeps every admitted byte in this process by design; the bound
