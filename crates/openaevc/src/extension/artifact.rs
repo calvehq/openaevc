@@ -643,6 +643,13 @@ mod tests {
         fs::write(&src, b"original").unwrap();
         #[cfg(unix)]
         fs::set_permissions(&copy, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        #[cfg(not(unix))]
+        {
+            // The copy is read-only; a tamperer must clear that first, as on Unix.
+            let mut p = fs::metadata(&copy).unwrap().permissions();
+            p.set_readonly(false);
+            fs::set_permissions(&copy, p).unwrap();
+        }
         fs::write(&copy, b"tampered").unwrap();
         let again = cache.verified(&src, pinned, later()).unwrap();
         assert_eq!(fs::read(&again).unwrap(), b"original");
@@ -694,8 +701,14 @@ mod tests {
             assert_eq!(cache.verified(&src, pinned, later()).unwrap(), copy);
         }
         let s = cache.stats();
-        assert_eq!(s.copy_bytes, 2 * n, "a settled copy is not re-read");
-        assert_eq!(s.identity_reuses, 3);
+        // Without a file identity (not Unix) a copy never settles: every use re-hashes it.
+        let (copy_reads, reuses) = if cfg!(unix) { (2, 3) } else { (5, 0) };
+        assert_eq!(
+            s.copy_bytes,
+            copy_reads * n,
+            "a settled copy is not re-read"
+        );
+        assert_eq!(s.identity_reuses, reuses);
         assert_eq!(s.source_bytes, 6 * n, "the source is re-hashed every time");
 
         #[cfg(unix)]
