@@ -311,8 +311,9 @@ fn simultaneous_registrations_are_bounded_and_write_one_copy() {
 }
 
 /// A FIFO (or any non-regular file) in a registered artifact's place is refused at once: opening
-/// it never blocks verification outside its deadline (ADR 0037 step 7d).
-#[cfg(target_os = "linux")]
+/// it never blocks verification outside its deadline (ADR 0037 step 7d). Unix: Windows has no
+/// FIFO in the file system namespace.
+#[cfg(unix)]
 #[test]
 fn a_fifo_in_the_artifacts_place_is_refused_without_blocking() {
     let ext = Extensions::install();
