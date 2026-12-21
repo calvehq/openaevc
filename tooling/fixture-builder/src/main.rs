@@ -536,7 +536,7 @@ fn objects(cx: &Ctx) -> Value {
         runtime_instance: rti,
         created_at: t1,
     };
-    let bodies: Vec<(&str, ObjectKind, Value)> = vec![
+    let mut bodies: Vec<(&str, ObjectKind, Value)> = vec![
         (
             "blob",
             ObjectKind::Blob,
@@ -726,6 +726,71 @@ fn objects(cx: &Ctx) -> Value {
             .unwrap(),
         ),
     ];
+    // v0.2 forms of v0.1 kinds (AEVC-VER-0005): the v0.1 bodies above plus their 0.2 fields,
+    // appended so every earlier entry keeps its bytes.
+    let base = |name: &str| bodies.iter().find(|b| b.0 == name).unwrap().2.clone();
+    let invocation = serde_json::to_value(InvocationProvenance {
+        invocation_id: "inv_fixture".into(),
+        contract: CONTRACT_VERSION,
+        manifest_digest: d("manifest"),
+        artifact_digest: d("artifact"),
+        granted_capabilities: vec![HostCapability::ResourceRead],
+        side_effect_class: SideEffectClass::None,
+        runner: "linux-bwrap".into(),
+        attempt: 1,
+        rerun_of: None,
+        legacy_contract_0_1: false,
+    })
+    .unwrap();
+    let context = serde_json::to_value(BaselineContext::Baseline(d("baseline"))).unwrap();
+    let no_context = serde_json::to_value(BaselineContext::None).unwrap();
+    let mut evidence_0_2 = base("evidence");
+    evidence_0_2["origin"] = json!(EvidenceOrigin::HostInvocation);
+    let mut verification_0_2 = base("verification_result");
+    verification_0_2["provenance"]["invocation"] = invocation.clone();
+    verification_0_2["baseline_context"] = context.clone();
+    verification_0_2["remediation_subject"] = json!(d("remediation"));
+    let mut evaluation_0_2 = base("evaluation_result");
+    evaluation_0_2["provenance"]["invocation"] = invocation;
+    evaluation_0_2["baseline_context"] = no_context;
+    let mut decision_0_2 = base("policy_decision");
+    decision_0_2["baseline_context"] = context.clone();
+    let mut promoted_0_2 = base("promoted_pack");
+    promoted_0_2["baseline_context"] = context;
+    // CAP-0009: a pack-scoped grant (constraints existed in v0.1, so its stamp stays 0.1).
+    let mut scoped = grant.body.clone();
+    scoped
+        .constraints
+        .insert("aevc.packs".into(), json!([pack.to_string()]));
+    let scoped_msg = openaevc::canonical::to_canonical(&scoped).unwrap();
+    let scoped = SignedGrant {
+        signature: cx.key.sign(Domain::Grant, &scoped_msg),
+        body: scoped,
+    };
+    bodies.extend([
+        ("evidence_0_2_origin", ObjectKind::Evidence, evidence_0_2),
+        (
+            "verification_result_0_2",
+            ObjectKind::VerificationResult,
+            verification_0_2,
+        ),
+        (
+            "evaluation_result_0_2",
+            ObjectKind::EvaluationResult,
+            evaluation_0_2,
+        ),
+        (
+            "policy_decision_0_2",
+            ObjectKind::PolicyDecision,
+            decision_0_2,
+        ),
+        ("promoted_pack_0_2", ObjectKind::PromotedPack, promoted_0_2),
+        (
+            "capability_grant_pack_scoped",
+            ObjectKind::CapabilityGrant,
+            serde_json::to_value(&scoped).unwrap(),
+        ),
+    ]);
     let mut valid = Vec::new();
     for (i, (name, kind, body)) in bodies.into_iter().enumerate() {
         let mut env = cx.env(kind, i as u64 + 1, &body);
