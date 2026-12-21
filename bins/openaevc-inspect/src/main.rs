@@ -53,6 +53,24 @@ enum Cmd {
         #[arg(long, default_value_t = 100)]
         limit: usize,
     },
+    /// Replay one recorded contract-0.2 `apply_effect` against its host-call transcript (plan
+    /// §5.3.1, AEVC-EXT-0013): prints `match`, or fails with `nondeterministic: <why>`. Read-only;
+    /// the daemon must be stopped. A native artifact runs unconfined on this host and needs
+    /// `--approve-unconfined`; the artifact must hash to the pinned digest.
+    ReplayEffect {
+        data_root: PathBuf,
+        #[arg(long)]
+        namespace: String,
+        #[arg(long)]
+        pack: String,
+        #[arg(long)]
+        effect: String,
+        /// Artifact to run instead of the registered path.
+        #[arg(long)]
+        program: Option<PathBuf>,
+        #[arg(long)]
+        approve_unconfined: bool,
+    },
     /// Print the JSON Schema of a protocol type (`list` for all names).
     Schema { name: String },
     /// Query a daemon's supported versions: `host:port` or `unix:/path`.
@@ -228,6 +246,33 @@ fn run(cmd: Cmd) -> Result<(), String> {
             if action != "status" {
                 println!("ok: index {action}");
             }
+        }
+        Cmd::ReplayEffect {
+            data_root,
+            namespace,
+            pack,
+            effect,
+            program,
+            approve_unconfined,
+        } => {
+            let parse = |what: &str, s: &str| format!("invalid {what} {s:?}");
+            let ns = namespace
+                .parse()
+                .map_err(|_| parse("namespace", &namespace))?;
+            let pack = pack.parse().map_err(|_| parse("pack", &pack))?;
+            let effect = effect.parse().map_err(|_| parse("effect", &effect))?;
+            let store =
+                SqliteStore::open(&data_root, SqliteOptions::default()).map_err(|e| e.message)?;
+            openaevc::runtime::replay::replay_effect(
+                &store,
+                &ns,
+                pack,
+                effect,
+                program.as_deref(),
+                approve_unconfined,
+            )
+            .map_err(|e| e.message)??;
+            println!("match: the replay reproduces the recorded outcome");
         }
         Cmd::Schema { name } => {
             let schema: Value = serde_json::from_str(SCHEMA).map_err(|e| e.to_string())?;

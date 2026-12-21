@@ -190,3 +190,87 @@ fn index_drop_and_rebuild_round_trip() {
     let (ok, out, _) = run(&["index", "status", root]);
     assert!(ok && out.contains("\"rows\":2"), "{out}");
 }
+
+/// Plan §5.3.1: `replay-effect` reproduces a recorded contract-0.2 `apply_effect` from a stopped
+/// data root, using the registered artifact path, and refuses without unconfined approval or for an
+/// unknown effect.
+#[test]
+fn replay_effect_reproduces_a_recorded_apply() {
+    use openaevc::protocol::*;
+    use openaevc_testkit::*;
+    let ext = Extensions::install();
+    let dir = tempfile::tempdir().unwrap();
+    let name = "conformance-fixture-transcript";
+    let (ns, pack, effect) = {
+        let (h, _store) = Harness::sqlite_with_store(dir.path(), Some(&ext));
+        let root = Identity::generate();
+        let ns = h.create_namespace(&root);
+        let c = h.client(&root, ns);
+        c.cmd(Command::RegisterExtension {
+            entrypoint: Extensions::entrypoint(name),
+            artifact_digest: ext.digest(name),
+            approved_host_capabilities: HostCapability::ALL.to_vec(),
+            legacy_external_apply: false,
+            approve_unconfined: true,
+        })
+        .unwrap();
+        c.cmd(Command::RegisterProvider {
+            provider: provider_descriptor(root.id(), false),
+        })
+        .unwrap();
+        let pack = h.create_pack(&root, ns);
+        let wu = h.add_work(&root, ns, pack);
+        let mut req = h.execution_request(pack, h.pack(&root, ns, pack).generation, wu);
+        req.allowed_resources = vec![ResourceSelector {
+            kind: "fixture.transcript.item".into(),
+            locator_prefix: None,
+        }];
+        req.allowed_effects = vec!["fixture.transcript.set".into()];
+        let r = c.cmd(Command::StartExecution { request: req }).unwrap();
+        let exe: ExecutionId = receipt_id(&r);
+        let r = c
+            .cmd(Command::SubmitEffectProposal {
+                execution: exe,
+                lease: r.result.lease.unwrap().id,
+                effect: EffectProposal {
+                    kind: "fixture.transcript.set".into(),
+                    target: ResourceRef {
+                        kind: "fixture.transcript.item".into(),
+                        locator: "a".into(),
+                        version: None,
+                        extension: "org.openaevc.conformance.transcript".into(),
+                    },
+                    payload: serde_json::json!({}),
+                    preconditions: vec![],
+                    outputs: vec![],
+                },
+                idempotency_key: None,
+            })
+            .unwrap();
+        let effect: EffectId = receipt_id(&r);
+        (ns.to_string(), pack.to_string(), effect.to_string())
+    };
+    let root = dir.path().to_str().unwrap();
+    let args = |effect: &str, approve: bool| {
+        let mut a = vec![
+            "replay-effect",
+            root,
+            "--namespace",
+            &ns,
+            "--pack",
+            &pack,
+            "--effect",
+        ];
+        a.push(effect);
+        if approve {
+            a.push("--approve-unconfined");
+        }
+        run(&a)
+    };
+    let (ok, out, err) = args(&effect, true);
+    assert!(ok && out.contains("match"), "{out}{err}");
+    let (ok, _, err) = args(&effect, false);
+    assert!(!ok && err.contains("--approve-unconfined"), "{err}");
+    let (ok, _, err) = args("eff_agf47zlibzyapaaaaaaaaaaaby", true);
+    assert!(!ok && err.contains("not in pack"), "{err}");
+}

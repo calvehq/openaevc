@@ -226,6 +226,182 @@ fn transcript_is_recorded_bound_and_replays_deterministically() {
     assert!(replay(&altered).unwrap_err().contains("nondeterministic"));
 }
 
+/// Plan §5.3.1: the offline replayer behind `openaevc-inspect replay-effect` reads the effect,
+/// its transcript and manifest from a data root, reproduces the recorded outcome, and reports a
+/// recorded outcome that the transcript does not reproduce as nondeterministic.
+#[test]
+fn offline_replay_reproduces_the_recorded_outcome() {
+    use openaevc::runtime::replay::replay_effect;
+    use openaevc::store::Store;
+    let ext = Extensions::install();
+    let dir = tempfile::tempdir().unwrap();
+    let (h, store) = Harness::sqlite_with_store(dir.path(), Some(&ext));
+    let root = Identity::generate();
+    let ns = h.create_namespace(&root);
+    register(
+        &h,
+        &root,
+        ns,
+        &ext,
+        "conformance-fixture-transcript",
+        false,
+        true,
+    )
+    .unwrap();
+    let (pack, exe, lease) = start(&h, &root, ns, "transcript");
+    let r = submit(
+        &h,
+        &root,
+        ns,
+        exe,
+        &lease,
+        fixture_effect("transcript", "a"),
+    )
+    .unwrap();
+    let effect: EffectId = receipt_id(&r);
+    let program = ext.path("conformance-fixture-transcript");
+    let replay = |approve| replay_effect(&*store, &ns, pack, effect, Some(&program), approve);
+    replay(true)
+        .expect("runs")
+        .expect("the transcript reproduces the outcome");
+    assert_eq!(
+        replay(false).unwrap_err().code,
+        ErrorCode::InvalidArgument,
+        "a native artifact needs explicit unconfined approval"
+    );
+    let other: EffectId = h.ids_next();
+    assert_eq!(
+        replay_effect(&*store, &ns, pack, other, Some(&program), true)
+            .unwrap_err()
+            .code,
+        ErrorCode::NotFound
+    );
+    // A recorded outcome the transcript does not reproduce.
+    let key = format!("{ns}/{pack}");
+    let mut p = store.get_aggregate("pack", &key).unwrap().unwrap().body;
+    p["candidate_effects"][0]["outcome"] = json!({"forged": true});
+    store
+        .tamper_aggregate_for_tests("pack", &key, Some(p))
+        .unwrap();
+    let why = replay(true).expect("runs").unwrap_err();
+    assert!(why.contains("nondeterministic"), "{why}");
+    // `extension.apply_transcript_header_mismatch`: an effect the transcript header does not
+    // name is refused before anything runs.
+    let mut p = store.get_aggregate("pack", &key).unwrap().unwrap().body;
+    p["candidate_effects"][0]["payload"] = json!({"altered": true});
+    store
+        .tamper_aggregate_for_tests("pack", &key, Some(p))
+        .unwrap();
+    assert_eq!(
+        replay(true).unwrap_err().code,
+        ErrorCode::StorageIntegrityError
+    );
+}
+
+/// Plan §5.3.1 (`gc.transcript_staged_orphan_swept`, `gc.transcript_reachability`): transcript
+/// bytes staged by an admission that crashed before its commit are unreferenced and swept; a
+/// committed transcript and its content blob survive GC, before and after promotion.
+#[test]
+fn transcript_bytes_are_swept_only_when_unreferenced() {
+    use openaevc::store::{Failpoint, SqliteOptions, SqliteStore, Store};
+    let ext = Extensions::install();
+    let dir = tempfile::tempdir().unwrap();
+    // Every object goes through CAS staging, none inline in the rolled-back batch.
+    let store = std::sync::Arc::new(
+        SqliteStore::open(
+            dir.path(),
+            SqliteOptions {
+                inline_threshold: 0,
+                ..SqliteOptions::create()
+            },
+        )
+        .unwrap(),
+    );
+    let h = Harness::build(
+        store.clone(),
+        openaevc::core::FixedClock::new(EPOCH_2025),
+        {
+            let d = ext.dir.path().to_path_buf();
+            move |c| c.extension_dirs = vec![d]
+        },
+    );
+    let root = Identity::generate();
+    let ns = h.create_namespace(&root);
+    register(
+        &h,
+        &root,
+        ns,
+        &ext,
+        "conformance-fixture-transcript",
+        false,
+        true,
+    )
+    .unwrap();
+    let (pack, exe, lease) = start(&h, &root, ns, "transcript");
+    let gc = || {
+        store
+            .collect_garbage(std::time::Duration::ZERO)
+            .unwrap()
+            .removed
+    };
+    gc();
+    store.set_failpoint(Some(Failpoint::BeforeSqliteCommit));
+    submit(
+        &h,
+        &root,
+        ns,
+        exe,
+        &lease,
+        fixture_effect("transcript", "a"),
+    )
+    .expect_err("crash before commit");
+    store.set_failpoint(None);
+    assert!(
+        gc() >= 2,
+        "the staged transcript and its content blob are swept"
+    );
+    let r = submit(
+        &h,
+        &root,
+        ns,
+        exe,
+        &lease,
+        fixture_effect("transcript", "a"),
+    )
+    .unwrap();
+    let effect: EffectId = receipt_id(&r);
+    let fx = h
+        .pack(&root, ns, pack)
+        .candidate_effects
+        .into_iter()
+        .find(|e| e.id == effect)
+        .unwrap();
+    let t = fx.provenance.host_call_transcript.expect("transcript");
+    let transcript: HostCallTranscript = body(&object(&h, &root, ns, t).unwrap());
+    let blob: Digest = transcript.entries[0].response["content"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let kept = |when: &str| {
+        gc();
+        for d in [t, blob] {
+            assert!(store.has_object(&d).unwrap(), "{when}: {d} survives GC");
+        }
+    };
+    kept("applied");
+    h.client(&root, ns)
+        .cmd(Command::CompleteExecution {
+            execution: exe,
+            lease: lease.id,
+        })
+        .unwrap();
+    h.seal(&root, ns, pack);
+    h.qualify(&root, ns, pack);
+    h.promote(&root, ns, pack).unwrap();
+    kept("promoted");
+}
+
 #[test]
 fn transcript_and_content_need_resource_read_authority() {
     let ext = Extensions::install();

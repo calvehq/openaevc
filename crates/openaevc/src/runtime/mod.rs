@@ -20,6 +20,7 @@ mod metrics;
 mod queries;
 mod records;
 mod recovery;
+pub mod replay;
 pub mod reserved;
 mod tx;
 mod view;
