@@ -58,3 +58,10 @@ path = "fuzz_targets/observation_input.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "protocol_surfaces"
+path = "fuzz_targets/protocol_surfaces.rs"
+test = false
+doc = false
+bench = false

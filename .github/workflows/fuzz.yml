@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [canonical_decode, protocol_envelopes, object_from_bytes, policy_documents, extension_frames]
+        target: [canonical_decode, protocol_envelopes, object_from_bytes, policy_documents, extension_frames, protocol_surfaces]
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install nightly --profile minimal
