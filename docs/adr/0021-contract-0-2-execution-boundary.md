@@ -45,3 +45,18 @@ native process can do through the OS.
   writable by untrusted identities outside it).
 - Not implemented: memory/CPU quotas inside the runner, WASM (T1), operation descriptors beyond the
   five v0.1 operations, streaming (plan §8.4–8.5), a `replay-effect` inspector command.
+
+## Later status (2026-12-14)
+
+The limits above are as written on 2026-11-19. Since then:
+- WASM (T1) is implemented (ADR 0027, AEVC-EXT-0016).
+- Native memory and CPU quotas are enforced on Linux; a configured quota that cannot be enforced
+  refuses startup on every platform.
+- Operation descriptors (AEVC-EXT-0017) and the `bounded_stream` profile (ADR 0028,
+  AEVC-EXT-0018) are implemented.
+- The artifact check is no longer separate from the exec: the host runs a host-private copy of
+  exactly the bytes it verified (ADR 0037, AEVC-EXT-0021).
+- `openaevc-inspect replay-effect` replays a recorded `apply_effect` against its transcript.
+- Runners on macOS and Windows: Linux, macOS and Windows stay supported. `linux-bwrap` is
+  Linux-only. macOS and Windows offer only the explicitly approved unconfined runner, with no
+  fallback, and no sandbox-equivalence claim is made.

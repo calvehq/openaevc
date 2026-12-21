@@ -56,7 +56,8 @@ fails closed.
 ## Implementation (step 2, 2026-11-20): what was built, and where it differs from the candidate
 
 This section describes code on `feat/v0.2.0`. The ADR status stays **proposed** until the
-owner reviews it; nothing here implies approval.
+owner reviews it; nothing here implies approval. *(Later status: accepted by the owner on
+2026-11-28; see Status.)*
 
 **Built** (`runtime/locks.rs`, `runtime/mod.rs`, `runtime/tx.rs`, `runtime/ext.rs`,
 AEVC-EVT-0006):

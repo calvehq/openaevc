@@ -147,7 +147,7 @@ Work toward protocol 0.2.0. Data root schema stays 1 (no DDL change).
   v0.1.0 clients against the v0.2 daemon), plus the missing assertions of 17 other MA scenarios
   (`ma_m11.rs`, `ma_kill.rs`, `writers.rs`, `compat_v01_clients.rs`). New fixture mode `partial`
   and marker option `hang_ms`; conformance case `extension.partial_output`.
-- Data-root host ownership (`locks/owner`, ADR 0032 proposed): an opener on another host is
+- Data-root host ownership (`locks/owner`, ADR 0032): an opener on another host is
   refused with an explicit "multi-host access is unsupported"; `openaevc-migrate take-over`.
 
 - Deterministic multi-agent simulator (plan §16.1, test-only).
@@ -166,7 +166,7 @@ Work toward protocol 0.2.0. Data root schema stays 1 (no DDL change).
   stale-owner takeover with resumption only within the same snapshot, startup refusal while a
   migration owns the root.
 - Offline retirement of pre-v0.2 registrations under the reserved `aevc.` prefix
-  (AEVC-EXT-0019, ADR 0031 proposed): `openaevc-inspect reserved-prefix-report`,
+  (AEVC-EXT-0019, ADR 0031): `openaevc-inspect reserved-prefix-report`,
   `openaevc-migrate reserved-prefix`; `ListExtensions` reports `replaced_by`.
 - Frozen v0.1.0 data-root fixtures (empty, populated, uncheckpointed WAL) and their
   compatibility test.
@@ -174,6 +174,12 @@ Work toward protocol 0.2.0. Data root schema stays 1 (no DDL change).
 - `ProtocolError.outcome_unknown`; `RuntimeConfig::request_retention_ms`.
 - Executable defect reproductions (`crates/openaevc-testkit/tests/known_defects.rs`), ADRs
   0013–0014, conformance cases for every new requirement.
+- `openaevc-inspect replay-effect` (`openaevc::runtime::replay::replay_effect`): offline,
+  deterministic replay of one recorded contract-0.2 `apply_effect` against its host-call
+  transcript (AEVC-EXT-0013). A native artifact runs only with `--approve-unconfined`.
+- Golden fixtures for the protocol-0.2 forms of v0.1 kinds (evidence `origin`, result
+  `provenance.invocation`, Baseline context, `remediation_subject`) and a pack-scoped grant,
+  checked in all four SDKs.
 
 ### Changed (breaking)
 

@@ -4,7 +4,8 @@
   Head-specific tests are NOT_APPLICABLE. The `aevc.` reservation part stays (implemented,
   AEVC-EXT-0012). DEV-04 is resolved independently by explicit, immutable Baseline-context
   binding in verification and acceptance subjects; there is no implicit "current Baseline".
-  That binding is not implemented yet.
+  That binding is not implemented yet. *(Later status, 2026-12-14: implemented per ADR 0034,
+  AEVC-VRF-0007 and AEVC-PRO-0001.)*
 - Plan: §6.3.1 (O5; C9, C22), §1.4.7, milestones M1 → M3
 
 ## Context

@@ -20,3 +20,6 @@
 ## Not verified here
 
 Windows/macOS builds, the MSRV 1.89 job, `cargo deny`/`cargo audit` (PENDING_EXTERNAL).
+
+*Later status (2026-12-14):* CI now runs the workspace tests on Linux, macOS and Windows, the
+MSRV 1.89 check and `cargo deny`. All pass at the cross-platform candidate `b7d95e0`.

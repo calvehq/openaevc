@@ -47,10 +47,13 @@ Logs are structured (`tracing`); secrets and payloads are never logged.
 
 `SIGTERM`/`SIGINT` stop accepting connections and drain for `shutdown_grace_ms`. For a consistent backup, stop the daemon and copy the whole data root; the data root is locked (`locks/runtime.lock`) while the daemon runs.
 
-**One host per data root (ADR 0032, proposed).** The lock excludes a second process on the same host only. The data root also records its owning host in `locks/owner`, and an opener on any other host is refused (`CONFLICT`, "multi-host access to one data root is unsupported"). A clean shutdown releases ownership, so a cleanly stopped root can be moved. After a crash, move it only once you are sure no runtime on the old host uses it, and then run `openaevc-migrate take-over <data-root> --from <old host>`. This is a refusal, not a coordinator: multi-host writers are unsupported, including on network filesystems.
+**One host per data root (ADR 0032).** The lock excludes a second process on the same host only. The data root also records its owning host in `locks/owner`, and an opener on any other host is refused (`CONFLICT`, "multi-host access to one data root is unsupported"). A clean shutdown releases ownership, so a cleanly stopped root can be moved. After a crash, move it only once you are sure no runtime on the old host uses it, and then run `openaevc-migrate take-over <data-root> --from <old host>`. This is a refusal, not a coordinator: multi-host writers are unsupported, including on network filesystems.
 
 ```sh
 openaevc-inspect verify-journal /var/lib/openaevc   # journals, objects and indexes (daemon stopped)
+# Re-run one recorded contract-0.2 apply_effect against its host-call transcript (daemon stopped).
+# A native artifact runs unconfined on this host, so the approval flag is explicit.
+openaevc-inspect replay-effect /var/lib/openaevc --namespace <ns> --pack <pack> --effect <effect> --approve-unconfined
 ```
 
 On startup the runtime verifies the schema version, the committed objects and every journal from its last signed checkpoint. Corruption stops startup with `STORAGE_INTEGRITY_ERROR`; restore from backup — the runtime never repairs state silently.
