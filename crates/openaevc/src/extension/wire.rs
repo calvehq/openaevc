@@ -482,6 +482,18 @@ mod tests {
         assert_eq!(back, msg);
     }
 
+    /// Plan §5.3.1 (`extension.transcript_label_cannot_loosen`): confidentiality is classified by
+    /// the host; a host call carrying its own label is not a valid frame.
+    #[test]
+    fn a_host_call_cannot_carry_a_confidentiality_label() {
+        let call = json!({"call": "resource.read", "resource": {
+            "kind": "kv.entry", "locator": "a", "extension": "org.openaevc.reference.kv"}});
+        assert!(serde_json::from_value::<HostCall>(call.clone()).is_ok());
+        let mut labelled = call;
+        labelled["confidentiality"] = json!("PUBLIC");
+        assert!(serde_json::from_value::<HostCall>(labelled).is_err());
+    }
+
     #[test]
     fn clean_eof_is_none_and_truncation_is_error() {
         assert!(read_frame::<HostMessage, _>(&mut [].as_slice(), 1024)

@@ -164,6 +164,27 @@ fn every_transition_is_all_or_nothing_across_crashes() {
         },
         "seal",
     );
+    let sealed = r.h().pack(&root, ns, pack).sealed.unwrap();
+    crash_both_ways(
+        &mut r,
+        &root,
+        ns,
+        Command::RegisterEvidence {
+            pack,
+            generation: sealed.generation,
+            candidate: sealed.candidate,
+            kind: "org.example.report".into(),
+            payload: Blob {
+                media_type: "text/plain".into(),
+                data: b"report".to_vec(),
+            },
+            schema: None,
+            sources: vec![],
+            extension: None,
+            payload_ref: None,
+        },
+        "evidence",
+    );
     // Verification: an unconfined (external) verifier is journaled before it runs; a crash of
     // the command's commit leaves it INDETERMINATE and a re-run needs rerun_of (AEVC-EXT-0014).
     let verify = r

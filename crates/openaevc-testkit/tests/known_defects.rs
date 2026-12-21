@@ -432,6 +432,124 @@ fn d6_a_failing_revocation_lookup_never_reads_as_not_revoked() {
     assert_eq!(e.code, ErrorCode::Internal, "{e}");
 }
 
+/// D6 scope item 9 (plan §7.4.1): a storage failure on the grant lookups of command admission,
+/// lease renewal, evidence admission, promotion and extension registration is `INTERNAL` and
+/// commits nothing. The caller's grant is valid, so a fail-open lookup would authorize (or deny
+/// as an ordinary absence of authority) instead.
+#[test]
+fn d6_every_authority_path_fails_closed_on_storage_failure() {
+    let store = Arc::new(FaultyStore::new(Arc::new(
+        openaevc::store::MemoryStore::new(),
+    )));
+    let h = Harness::build(store.clone(), FixedClock::new(EPOCH_2025), |_| {});
+    let root = Identity::generate();
+    let ns = h.create_namespace(&root);
+    let worker = h.register_key_principal(&root, ns);
+    h.grant(&root, ns, &worker, &["*"]);
+    let c = h.client(&worker, ns);
+    c.cmd(Command::RegisterProvider {
+        provider: provider_descriptor(worker.id(), false),
+    })
+    .unwrap();
+    let pack = h.create_pack(&worker, ns);
+    let wu = h.add_work(&worker, ns, pack);
+    let g = h.pack(&worker, ns, pack).generation;
+    // No effect scope, so no extension is needed.
+    let request = |wu| {
+        let mut r = h.execution_request(pack, g, wu);
+        r.allowed_resources.clear();
+        r.allowed_effects.clear();
+        r
+    };
+    let r = c
+        .cmd(Command::StartExecution {
+            request: request(wu),
+        })
+        .unwrap();
+    let (exe, lease): (ExecutionId, _) = (receipt_id(&r), r.result.lease.unwrap());
+    let paths: Vec<(&str, Command)> = vec![
+        (
+            "admission",
+            Command::StartExecution {
+                request: request(h.add_work(&worker, ns, pack)),
+            },
+        ),
+        (
+            "lease",
+            Command::HeartbeatExecution {
+                execution: exe,
+                lease: lease.id,
+                generation: g,
+            },
+        ),
+        (
+            "evidence",
+            Command::RegisterEvidence {
+                pack,
+                generation: g,
+                candidate: openaevc::crypto::sha256(b"candidate"),
+                kind: "org.example.note".into(),
+                payload: Blob {
+                    media_type: "text/plain".into(),
+                    data: b"x".to_vec(),
+                },
+                schema: None,
+                sources: vec![],
+                extension: None,
+                payload_ref: None,
+            },
+        ),
+        (
+            "promotion",
+            Command::PromoteChangePack {
+                pack,
+                generation: g,
+            },
+        ),
+        (
+            "registration",
+            Command::RegisterExtension {
+                entrypoint: "openaevc-ext-reference-kv".into(),
+                artifact_digest: openaevc::crypto::sha256(b"artifact"),
+                approved_host_capabilities: vec![],
+                legacy_external_apply: false,
+                approve_unconfined: false,
+            },
+        ),
+    ];
+    for (path, cmd) in paths {
+        // `compat.v01_envelope_fail_closed`: a v0.1-negotiated request fails closed the same way
+        // (or is refused for its version first); it never succeeds.
+        for (listing, v01) in [(true, false), (false, false), (true, true), (false, true)] {
+            let mut env = c.command_envelope(cmd.clone());
+            if v01 {
+                env.protocol_version = PROTOCOL_0_1;
+                env = c.resign(env);
+            }
+            let head = store.journal_head(&ns).unwrap();
+            if listing {
+                store.fail_kinds(&["grant"]);
+            } else {
+                store.fail_gets(&["grant"]);
+            }
+            let r = h.rt.execute(env);
+            store.fail_kinds(&[]);
+            store.fail_gets(&[]);
+            let e = r.expect_err(path);
+            assert!(
+                e.code == ErrorCode::Internal
+                    || (v01 && e.code == ErrorCode::ProtocolVersionUnsupported),
+                "{path} (listing={listing}, v0.1={v01}): {e}"
+            );
+            assert_eq!(
+                store.journal_head(&ns).unwrap(),
+                head,
+                "{path}: nothing committed"
+            );
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // D7: one slow extension call stalls every Namespace.
 // ---------------------------------------------------------------------------------------------

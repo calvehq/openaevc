@@ -340,3 +340,192 @@ fn cancelled_and_lost_executions_count_as_unsuccessful() {
     assert_eq!(f["candidate.effects.total"], 3, "{f}");
     assert_eq!(f["candidate.effects.unsuccessful_execution"], 2, "{f}");
 }
+
+/// Plan §6.2.3 (`lifecycle.carry_forward_expired_grant_ok`): a grant that expires *after* an
+/// effect's admission does not withdraw it. Expiry is time passing, not revocation: the pack still
+/// seals and qualifies, although the worker can no longer act.
+#[test]
+fn a_grant_expiring_after_admission_keeps_the_effect() {
+    let (_ext, h, root, ns) = setup();
+    let worker = h.register_key_principal(&root, ns);
+    let mut g = h.sign_grant(
+        &root,
+        ns,
+        worker.id(),
+        &[
+            "changepack.*",
+            "execution.start",
+            "observation.append",
+            "kv.write",
+            "namespace.read",
+        ],
+        None,
+    );
+    g.body.expires_at = openaevc::core::Clock::now(&h.clock).plus_millis(60_000);
+    let g = openaevc::authority::sign_grant(g.body, root.key()).unwrap();
+    h.client(&root, ns)
+        .cmd(Command::IssueCapabilityGrant { grant: g })
+        .unwrap();
+    let pack = h.create_pack(&worker, ns);
+    h.run(
+        &worker,
+        ns,
+        pack,
+        &mut ScriptedHarness {
+            effects: vec![kv_set("a", "1")],
+        },
+    );
+    h.clock.advance_millis(120_000);
+    let e = h
+        .client(&worker, ns)
+        .cmd(Command::CreateChangePack {
+            spec: PackSpec::default(),
+        })
+        .unwrap_err();
+    assert_eq!(
+        e.code,
+        ErrorCode::CapabilityExpired,
+        "the grant has expired"
+    );
+    h.seal(&root, ns, pack);
+    assert_eq!(
+        h.qualify(&root, ns, pack).result.state.as_deref(),
+        Some("QUALIFIED")
+    );
+}
+
+/// Plan §6.2.2 rule 4 (`lifecycle.carry_forward_dependency_change`): editing dependencies after a
+/// reopen neither drops nor re-dates a carried effect.
+#[test]
+fn a_dependency_edit_after_reopen_keeps_carried_effects() {
+    let (_ext, h, root, ns) = setup();
+    let other = h.create_pack(&root, ns);
+    let pack = sealed_with(&h, &root, ns, vec![kv_set("a", "1")]);
+    let c = h.client(&root, ns);
+    let g = h.pack(&root, ns, pack).generation;
+    c.cmd(Command::ReopenChangePack {
+        pack,
+        expected_generation: g,
+        baseline_context: None,
+    })
+    .unwrap();
+    c.cmd(Command::AddActiveDependency {
+        pack,
+        expected_generation: g + 1,
+        from: NodeRef::from(pack),
+        to: NodeRef::from(other),
+        kind: ActiveEdgeKind::DependsOn,
+        annotations: Default::default(),
+    })
+    .unwrap();
+    h.seal(&root, ns, pack);
+    let p = h.pack(&root, ns, pack);
+    assert_eq!(p.generation, g + 2);
+    assert_eq!(p.candidate_effects.len(), 1);
+    assert_eq!(
+        p.candidate_effects[0].provenance.generation, g,
+        "admission generation kept"
+    );
+}
+
+/// One failed execution's effect, then a successful one, sealed.
+fn pack_with_failed_effect(h: &Harness, root: &Identity, ns: NamespaceId) -> PackId {
+    let pack = h.create_pack(root, ns);
+    let wu = h.add_work(root, ns, pack);
+    let (exe, lease) = h.start(root, ns, pack, wu);
+    let c = h.client(root, ns);
+    c.cmd(Command::SubmitEffectProposal {
+        execution: exe,
+        lease: lease.id,
+        effect: kv_set("a", "1"),
+        idempotency_key: None,
+    })
+    .unwrap();
+    c.cmd(Command::FailExecution {
+        execution: exe,
+        lease: lease.id,
+        reason: "crashed".into(),
+    })
+    .unwrap();
+    h.seal(root, ns, pack);
+    pack
+}
+
+/// Plan §6.2.4 (`lifecycle.failed_effects_policy_denial`): a Namespace policy can gate on
+/// `candidate.effects.unsuccessful_execution`; a pack without failed effects passes the gate.
+#[test]
+fn a_policy_can_deny_failed_execution_effects() {
+    let (_ext, h, root, ns) = setup();
+    let doc: PolicyDocument = serde_json::from_value(json!({
+        "name": "org.example.no-failed-effects",
+        "rules": [{"id": "none-failed", "expr": {"eq": {"fact": "candidate.effects.unsuccessful_execution", "value": 0}}}]
+    }))
+    .unwrap();
+    h.client(&root, ns)
+        .cmd(Command::RegisterPolicy {
+            document: doc,
+            mandatory: true,
+        })
+        .unwrap();
+    let failed = pack_with_failed_effect(&h, &root, ns);
+    let q = h.qualify(&root, ns, failed);
+    assert_ne!(q.result.state.as_deref(), Some("QUALIFIED"));
+    let d = h
+        .client(&root, ns)
+        .query(Query::GetPolicyDecision {
+            digest: q.result.digest.unwrap(),
+        })
+        .unwrap();
+    assert_eq!(d["envelope"]["body"]["outcome"], "DENY", "{d}");
+    let clean = sealed_with(&h, &root, ns, vec![kv_set("b", "1")]);
+    assert_eq!(
+        h.qualify(&root, ns, clean).result.state.as_deref(),
+        Some("QUALIFIED")
+    );
+}
+
+/// Plan §6.2.4 recovery path 2 (`lifecycle.clean_recreation`): abandon the pack, create a new one
+/// that references it in its intent, and re-submit only the wanted work. The old pack, with its
+/// failed effect, stays auditable.
+#[test]
+fn clean_recreation_keeps_the_old_pack_auditable() {
+    let (_ext, h, root, ns) = setup();
+    let old = pack_with_failed_effect(&h, &root, ns);
+    let g = h.pack(&root, ns, old).generation;
+    h.client(&root, ns)
+        .cmd(Command::AbandonChangePack {
+            pack: old,
+            expected_generation: g,
+        })
+        .unwrap();
+    let new: PackId = receipt_id(
+        &h.client(&root, ns)
+            .cmd(Command::CreateChangePack {
+                spec: PackSpec {
+                    intent: Some(json!({"org.example.recreates": old.to_string()})),
+                    ..PackSpec::default()
+                },
+            })
+            .unwrap(),
+    );
+    h.run(
+        &root,
+        ns,
+        new,
+        &mut ScriptedHarness {
+            effects: vec![kv_set("a", "2")],
+        },
+    );
+    h.seal(&root, ns, new);
+    assert_eq!(
+        h.qualify(&root, ns, new).result.state.as_deref(),
+        Some("QUALIFIED")
+    );
+    let o = h.pack(&root, ns, old);
+    assert_eq!(o.state, PackState::Abandoned);
+    assert_eq!(
+        o.candidate_effects.len(),
+        1,
+        "the failed effect stays on record"
+    );
+}
