@@ -268,6 +268,50 @@ fn take_over(s: &dyn Store, backup: &Path) -> Result<genesis::Report, ProtocolEr
     migrate(s, &o)
 }
 
+/// Plan §5.5/M10: a migration that runs out of disk part-way (a real `SQLITE_FULL` after its
+/// first pages) is never reported complete, the root is served by nothing while the migration
+/// owns it, and once space is back an explicit take-over resumes it to a verified root.
+#[test]
+fn a_full_disk_mid_migration_is_recoverable() {
+    let base = tempfile::tempdir().unwrap();
+    let ns = {
+        let s = SqliteStore::open(base.path(), SqliteOptions::create()).unwrap();
+        legacy(&s, 300)
+    };
+    let dir = tempfile::tempdir().unwrap();
+    copy_dir(base.path(), dir.path());
+    let s = offline(dir.path());
+    s.cap_db_growth_for_tests(Some(0)).unwrap();
+    let e = migrate(&s, &opts(&s, base.path(), 3)).expect_err("the disk fills up");
+    assert_eq!(e.code, ErrorCode::Internal, "{e}");
+    let written = genesis_events(&s, ns);
+    assert!(!written.is_empty(), "the disk filled up mid-migration");
+    assert!(
+        written.iter().all(|e| e.kind != "state.genesis.end"),
+        "no partial migration is reported complete"
+    );
+    assert!(
+        genesis::owner(&s).unwrap().is_some(),
+        "the migration owns the root"
+    );
+    s.cap_db_growth_for_tests(None).unwrap();
+    drop(s);
+    let e = refused(dir.path(), "refused while the migration owns the root");
+    assert_eq!(e.code, ErrorCode::RecoveryRequired, "{e}");
+    let s = offline(dir.path());
+    let e = migrate(&s, &opts(&s, base.path(), 3)).unwrap_err();
+    assert_eq!(
+        e.code,
+        ErrorCode::RecoveryRequired,
+        "no implicit take-over: {e}"
+    );
+    let r = take_over(&s, base.path()).expect("resumes once space is back");
+    assert_eq!(r.namespaces[0].count, 300);
+    verified(&s, ns);
+    drop(s);
+    drop(runtime(dir.path()).expect("serves after the resumed migration"));
+}
+
 #[test]
 fn changed_rows_are_refused_and_the_backup_restores() {
     let base = tempfile::tempdir().unwrap();

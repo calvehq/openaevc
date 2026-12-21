@@ -707,6 +707,28 @@ impl SqliteStore {
         Ok(())
     }
 
+    /// Disk-full simulation (plan §5.5): caps the database at its current page count plus
+    /// `extra_pages`, so the next write that grows it fails with a real `SQLITE_FULL`. `None`
+    /// lifts the cap.
+    /// shortcut: covers the database only; full-disk CAS file writes and EIO are not simulated,
+    /// add a filesystem-level fault layer if those paths need their own tests.
+    #[cfg(feature = "fault-injection")]
+    #[doc(hidden)]
+    pub fn cap_db_growth_for_tests(&self, extra_pages: Option<u32>) -> Result<()> {
+        let conn = self.conn()?;
+        let cap = match extra_pages {
+            Some(x) => {
+                conn.query_row("PRAGMA page_count", [], |r| r.get::<_, i64>(0))
+                    .map_err(db_err)?
+                    + i64::from(x)
+            }
+            None => i64::from(u32::MAX - 1), // SQLite's default maximum
+        };
+        conn.query_row(&format!("PRAGMA max_page_count = {cap}"), [], |_| Ok(()))
+            .map_err(db_err)?;
+        Ok(())
+    }
+
     #[cfg(feature = "fault-injection")]
     #[doc(hidden)]
     pub fn set_schema_version_for_tests(&self, v: u32) -> Result<()> {
