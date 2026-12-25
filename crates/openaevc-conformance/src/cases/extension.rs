@@ -1085,26 +1085,76 @@ pub async fn remediation(cx: &Ctx) -> CaseResult {
         .c()?;
     ns.root.seal(pack, 2).await.c()?;
     let fact = "candidate.remediation.fixture.remediator.check.status";
-    for (echo, want) in [
-        ("wrong", None),
-        ("none", None),
-        ("right", Some(FactValue::Text("PASS".into()))),
-    ] {
-        ns.root
-            .run_verification(pack, 2, "fixture.remediator.check", json!({"echo": echo}))
-            .await
-            .c()?;
-        let q = ns.root.refresh_qualification(pack, 2).await.c()?;
-        let d: PolicyDecision = ns
-            .root
+    let pass = Some(FactValue::Text("PASS".into()));
+    let root = &ns.root;
+    let fact_after = |generation: u64, config: Option<serde_json::Value>| async move {
+        if let Some(config) = config {
+            root.run_verification(pack, generation, "fixture.remediator.check", config)
+                .await
+                .c()?;
+        }
+        let q = root.refresh_qualification(pack, generation).await.c()?;
+        let d: PolicyDecision = root
             .get_object(q.result.digest.ok_or("decision")?)
             .await
             .c()?
             .body()
             .c()?;
-        let got = d.facts.get(fact).cloned();
+        Ok::<_, String>(d.facts.get(fact).cloned())
+    };
+    for (echo, want) in [
+        ("wrong", None),
+        ("none", None),
+        // A subject leaving out an unsuccessful effect.
+        ("omit", None),
+        ("right", pass.clone()),
+    ] {
+        let got = fact_after(2, Some(json!({"echo": echo}))).await?;
         ensure(got == want, format!("echo {echo}: {fact} = {got:?}"))?;
     }
+    // The subject of the previous candidate does not count for the resealed one.
+    let previous = ns
+        .root
+        .get_change_pack(pack)
+        .await
+        .c()?
+        .sealed
+        .ok_or("sealed")?
+        .candidate;
+    ns.root
+        .command(Command::ReopenChangePack {
+            pack,
+            expected_generation: 2,
+            baseline_context: None,
+        })
+        .await
+        .c()?;
+    ns.root.seal(pack, 3).await.c()?;
+    let got = fact_after(3, Some(json!({"echo": "stale", "candidate": previous}))).await?;
+    ensure(
+        got.is_none(),
+        format!("previous candidate: {fact} = {got:?}"),
+    )?;
+    ensure(
+        fact_after(3, Some(json!({"echo": "right"}))).await? == pass,
+        "the resealed candidate's own subject counts",
+    )?;
+    // A result pinned to a registration that is no longer current is refused until re-run.
+    register_with(cx, &ns, "remediator-upgrade", false, true)
+        .await
+        .map_err(skip_missing)?;
+    let e = expect_code(
+        root.refresh_qualification(pack, 3).await,
+        ErrorCode::EvidenceInvalid,
+    )?;
+    ensure(
+        e.message.contains("RESULT_MANIFEST_CHANGED"),
+        format!("unpinned verifier: {e}"),
+    )?;
+    ensure(
+        fact_after(3, Some(json!({"echo": "right"}))).await? == pass,
+        "the active registration's result counts",
+    )?;
     Ok(())
 }
 

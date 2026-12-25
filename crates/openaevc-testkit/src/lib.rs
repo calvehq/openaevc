@@ -418,6 +418,7 @@ pub const FIXTURE_MODES: &[&str] = &[
     "escape",
     "fact-ns",
     "remediator",
+    "remediator-upgrade",
     "conflict-unknown",
     "attestation",
     "hog",

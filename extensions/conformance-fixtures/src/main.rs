@@ -23,7 +23,9 @@
 //! answering when config `crash` is true, or waits config `hang_ms` before answering), `escape` (a verifier
 //! reporting whether it can write its own directory or open a network connection), `fact-ns`
 //! (declares `fact_namespace` `org.openaevc.conformance.fact-forger`) and `remediator` (a
-//! remediation-capable verifier echoing the subject digest per config `echo`: `right`/`wrong`),
+//! remediation-capable verifier echoing the subject digest per config `echo`: `right`, `wrong`,
+//! `omit` (one unsuccessful effect left out), `stale` (with config `candidate` in place of the
+//! sealed one) or `none`; `remediator-upgrade` is its next version),
 //! `conflict-unknown` (an effect kind plus a composition validator answering `UNKNOWN` for every
 //! member pair unless both members' effects carry payload `{"verdict": "COMPATIBLE"}`; payload
 //! `{"verdict": "INVALID"}` makes it answer `valid: false` without listing a conflict),
@@ -64,6 +66,7 @@ impl Fixture {
     fn kind_owner(&self) -> &str {
         match self.mode.as_str() {
             "kind-thief" | "upgrade" => "well-behaved",
+            "remediator-upgrade" => "remediator",
             m => m,
         }
     }
@@ -112,12 +115,13 @@ impl Extension for Fixture {
                     "org.openaevc.conformance.{}",
                     match mode {
                         "upgrade" => "well-behaved",
+                        "remediator-upgrade" => "remediator",
                         "fact-forger-nested" => "fact-forger.nested",
                         m => m,
                     }
                 )
             },
-            version: if matches!(mode, "upgrade" | "kind-thief") {
+            version: if matches!(mode, "upgrade" | "kind-thief" | "remediator-upgrade") {
                 "0.2.0"
             } else {
                 "0.1.0"
@@ -232,7 +236,7 @@ impl Extension for Fixture {
                 .collect(),
                 _ => vec![],
             },
-            verifier_traits: if mode == "remediator" {
+            verifier_traits: if matches!(mode, "remediator" | "remediator-upgrade") {
                 [(
                     self.kind("check"),
                     VerifierTraits {
@@ -522,7 +526,7 @@ impl Extension for Fixture {
                 })
                 .map_err(|e| WireError::new("encode", e.to_string()))
             }
-            "remediator" => {
+            "remediator" | "remediator-upgrade" => {
                 let Operation::Verify {
                     config,
                     remediation_subject,
@@ -542,6 +546,26 @@ impl Extension for Fixture {
                             .map_err(|e| WireError::new("digest", e.message))?,
                     ),
                     ("wrong", Some(_)) => Some(Digest::sha256([0x42; 32])),
+                    // A subject missing one unsuccessful effect.
+                    ("omit", Some(mut s)) => {
+                        s.unsuccessful_effects.pop();
+                        Some(
+                            s.digest()
+                                .map_err(|e| WireError::new("digest", e.message))?,
+                        )
+                    }
+                    // The subject of another candidate, named by config `candidate`.
+                    ("stale", Some(mut s)) => {
+                        s.candidate = config
+                            .as_ref()
+                            .and_then(|c| c.get("candidate"))
+                            .and_then(|c| serde_json::from_value(c.clone()).ok())
+                            .ok_or_else(|| WireError::new("config", "stale needs candidate"))?;
+                        Some(
+                            s.digest()
+                                .map_err(|e| WireError::new("digest", e.message))?,
+                        )
+                    }
                     _ => None,
                 };
                 serde_json::to_value(VerifyOutput {
