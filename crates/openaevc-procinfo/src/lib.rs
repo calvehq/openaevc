@@ -438,7 +438,12 @@ mod tests {
         }
         let mut region = None;
         if let Some(go) = std::env::var_os("AEVC_PROCINFO_GO") {
+            // Bounded, so a parent that failed before signalling never leaves this running.
+            let start = std::time::Instant::now();
             while !std::path::Path::new(&go).exists() {
+                if start.elapsed().as_secs() > 60 {
+                    return;
+                }
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             let r = Region::map((192 * MIB) as usize);
