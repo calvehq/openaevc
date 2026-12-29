@@ -45,8 +45,11 @@ pub(crate) fn verify_state(rt: &Shared, ns: NamespaceId) -> Result<()> {
     }
 }
 
+/// AEVC-REC-0002: the whole chain is re-hashed from the first event, so a modified event
+/// body anywhere fails startup; state replay (AEVC-REC-0005) reads every delta from genesis and
+/// relies on the chain covering them. The latest signed checkpoint must lie on that chain.
 pub(crate) fn verify_journal(rt: &Shared, ns: NamespaceId) -> Result<()> {
-    let (mut seq, mut hash) = (0, Digest::ZERO);
+    let mut anchor = None;
     if let Some(rec) = rt
         .store
         .get_aggregate(records::CHECKPOINT, &ns.to_string())?
@@ -78,29 +81,32 @@ pub(crate) fn verify_journal(rt: &Shared, ns: NamespaceId) -> Result<()> {
                 "{ns}: checkpoint is not signed by this runtime's key"
             )));
         }
-        let at = rt.store.read_events(&ns, cp.sequence - 1, 1)?;
-        // The checkpointed event itself is re-hashed: verification resumes after it.
-        let rehashed = at
-            .first()
-            .map(crate::core::events::event_hash)
-            .transpose()?;
-        if at.first().map(|e| (e.sequence, e.hash)) != Some((cp.sequence, cp.event_hash))
-            || rehashed != Some(cp.event_hash)
-        {
-            return Err(err::integrity(format!(
-                "{ns}: journal does not match signed checkpoint {}",
-                cp.sequence
-            )));
-        }
-        (seq, hash) = (cp.sequence, cp.event_hash);
+        anchor = Some((cp.sequence, cp.event_hash));
     }
+    let (mut seq, mut hash) = (0, Digest::ZERO);
     loop {
-        let events = rt.store.read_events(&ns, seq, 1000)?;
+        // Stop exactly at the checkpointed event, so its hash is compared before going on.
+        let limit = match anchor {
+            Some((at, _)) if seq < at => (at - seq).min(1000) as usize,
+            _ => 1000,
+        };
+        let events = rt.store.read_events(&ns, seq, limit)?;
         if events.is_empty() {
-            return Ok(());
+            return match anchor {
+                Some((at, _)) if seq < at => Err(err::integrity(format!(
+                    "{ns}: journal does not match signed checkpoint {at}"
+                ))),
+                _ => Ok(()),
+            };
         }
         (seq, hash) = crate::core::events::verify_chain(&events, seq, hash)
             .map_err(|e| err::integrity(format!("{ns}: {}", e.message)))?;
+        if matches!(anchor, Some((at, h)) if seq == at && hash != h) {
+            let at = seq;
+            return Err(err::integrity(format!(
+                "{ns}: journal does not match signed checkpoint {at}"
+            )));
+        }
     }
 }
 

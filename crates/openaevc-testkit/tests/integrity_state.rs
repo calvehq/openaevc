@@ -297,3 +297,43 @@ fn a_real_cas_write_error_rolls_back_like_the_failpoint() {
         "startup recovery removes the temp file a failed write left"
     );
 }
+
+/// AEVC-REC-0002: an event behind the latest signed checkpoint is re-hashed too. Before, startup
+/// re-hashed only from the checkpoint while state replay read every older delta unchecked.
+#[test]
+fn a_modified_event_behind_the_checkpoint_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let store = SqliteStore::open(dir.path(), SqliteOptions::create()).unwrap();
+        let h = Harness::build(Arc::new(store), FixedClock::new(EPOCH_2025), |c| {
+            c.checkpoint_interval = 2
+        });
+        let who = Identity::generate();
+        let ns = h.create_namespace(&who);
+        for _ in 0..6 {
+            h.create_pack(&who, ns);
+        }
+    }
+    let s = offline(dir.path());
+    let ns = s.namespaces().unwrap().remove(0);
+    let cp = s
+        .get_aggregate("checkpoint", &ns.to_string())
+        .unwrap()
+        .expect("checkpoint written");
+    let cp_seq = {
+        let digest: Digest = serde_json::from_value(cp.body["digest"].clone()).unwrap();
+        let obj = s.get_object(&digest).unwrap().unwrap();
+        obj.body::<JournalCheckpoint>().unwrap().sequence
+    };
+    assert!(cp_seq > 3, "checkpoint at {cp_seq}");
+    let old = s.read_events(&ns, 2, 1).unwrap().remove(0);
+    let mut forged = old.body.clone();
+    forged["x"] = json!(1); // the stored hash is left as it was
+    s.tamper_event_body_for_tests(&ns, 3, forged).unwrap();
+    drop(s);
+    refused(dir.path(), "event behind the checkpoint");
+    offline(dir.path())
+        .tamper_event_body_for_tests(&ns, 3, old.body)
+        .unwrap();
+    drop(open(dir.path()).expect("restored"));
+}
