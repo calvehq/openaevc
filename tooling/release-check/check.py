@@ -13,6 +13,8 @@ Checks:
   * extensions see only the extension contract; the Rust SDK depends on no local package
     but `openaevc`;
   * product vocabulary does not leak into protocol code;
+  * test and benchmark code never resolves or changes a home directory, nor names a fixed data
+    root (INV-040; the qualification run's canary HOME checks the behaviour);
   * with --markers: no unfinished-work markers in production sources.
 """
 import json
@@ -68,6 +70,12 @@ MARKERS = re.compile(
     r"\bTODO\b|\bFIXME\b|unimplemented!\s*\(|todo!\s*\(|panic!\(\s*\"not implemented|\bplaceholder\b|\bstub\b",
     re.I,
 )
+# INV-040: test code may read HOME to find tools or redact paths, never redirect it or use a
+# fixed location under it (or a system data root) as a place to write.
+TEST_HOME_FORBIDDEN = re.compile(
+    r"home_dir\s*\(|set_var\(\s*\"(HOME|USERPROFILE)\"|\.join\(\s*\"\.openaevc\"|\"/var/lib/openaevc|\"~/"
+)
+TEST_ROOTS = ("crates/", "bins/", "examples/", "tooling/", "sdk/rust/")
 CRATE_PATH = re.compile(r"(?<![$\w])crate::(\w+)")
 CRATE_GROUP = re.compile(r"(?<![$\w])crate::\{")
 SUPER_CHAIN = re.compile(r"(?<![\w:])((?:super::)+)(\w+)")
@@ -238,6 +246,21 @@ def text_violations(src, path, markers=True):
     return out
 
 
+def test_home_violations():
+    out = []
+    for root in TEST_ROOTS:
+        for f in sorted((ROOT / root).glob("**/*.rs")):
+            rel = f.relative_to(ROOT).as_posix()
+            if "/target/" in rel or not any(
+                part in rel for part in ("/tests/", "/benches/", "openaevc-testkit/src/", "openaevc-conformance/src/")
+            ):
+                continue
+            for n, line in enumerate(f.read_text().splitlines(), 1):
+                if TEST_HOME_FORBIDDEN.search(line):
+                    out.append(f"{rel}:{n}: INV-040: test code must not use the home directory or a fixed data root: {line.strip()}")
+    return out
+
+
 def main(argv):
     markers = "--markers" in argv
     meta = json.loads(subprocess.check_output(
@@ -246,6 +269,7 @@ def main(argv):
     problems = dependency_violations(meta)
     problems += module_violations(crate_edges(), crate["features"])
     problems += protocol_violations()
+    problems += test_home_violations()
     for f in sorted((ROOT / "extensions").glob("**/src/**/*.rs")):
         problems += extension_source_violations(f.relative_to(ROOT), f.read_text())
     for root in PRODUCTION_ROOTS:

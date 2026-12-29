@@ -10,7 +10,8 @@
 # (1 s) and fsync latency on the work directory's filesystem (one 4 KiB write + fsync per second):
 #
 #   env         OS, kernel, filesystem and mount options, CPU, memory, disk, toolchains, allocator
-#   workspace   cargo test --workspace --all-features --no-fail-fast
+#   workspace   cargo test --workspace --all-features --no-fail-fast, with HOME an empty canary
+#   inv-040     the canary HOME is still empty and the checkout unchanged (INV-040)
 #   conf-local  FULL conformance in-process
 #   conf-remote FULL conformance against the daemon, with crash/restart
 #   frozen-v01  MA-28 frozen v0.1.0 SDKs, frozen v0.1.0 and v0.1.2 conformance suites, Scenario T
@@ -78,7 +79,24 @@ stage() {  # stage <name> <env assignments...> -- <command...>
 
 remote=(cargo test -p openaevcd --all-features --test scenario_k -- --exact scenario_k_daemon_passes_full_conformance_remotely --nocapture)
 cargo build --workspace --all-features --tests > "$out/build.txt" 2>&1 || echo "build failed" >&2
-stage workspace -- cargo test --workspace --all-features --no-fail-fast
+# INV-040: the workspace runs with HOME pointing at an empty canary directory; toolchain and tool
+# caches are pinned outside it. Anything the tests write there, or any change to the checkout,
+# fails the inv-040 stage.
+canary=$work/canary-home; tools=$work/tool-caches; mkdir -p "$canary" "$tools"
+before=$(git status --porcelain --untracked-files=all)
+stage workspace HOME="$canary" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" \
+  GOCACHE="$tools/go-build" GOMODCACHE="$tools/go-mod" GOPATH="$tools/go" npm_config_cache="$tools/npm" \
+  XDG_CACHE_HOME="$tools/xdg-cache" XDG_CONFIG_HOME="$tools/xdg-config" XDG_DATA_HOME="$tools/xdg-data" \
+  PATH="$PATH:$HOME/.local/go/bin" -- cargo test --workspace --all-features --no-fail-fast
+{
+  echo "== inv-040 start $(date -u +%FT%TZ)"
+  written=$(find "$canary" -mindepth 1 | sed "s|^$canary|~|")
+  changed=$(diff <(echo "$before") <(git status --porcelain --untracked-files=all))
+  echo "written under HOME: ${written:-none}"; echo "checkout changes: ${changed:-none}"
+  if [ -z "$written$changed" ]; then echo "test result: ok. 1 passed; 0 failed; 0 ignored"; rc=0
+  else echo "test inv_040_canary ... FAILED"; echo "test result: FAILED. 0 passed; 1 failed; 0 ignored"; rc=1; fi
+  echo "== inv-040 end $(date -u +%FT%TZ) rc $rc"
+} > "$out/inv-040.txt" 2>&1
 stage conf-local -- cargo test -p openaevc-conformance --all-features --test in_process -- --nocapture
 stage conf-remote -- "${remote[@]}"
 stage frozen-v01 -- cargo test -p openaevcd --all-features --test compat_v01_clients -- --nocapture
@@ -98,7 +116,7 @@ stage audit -- cargo deny --locked check
 kill $sampler $probe 2>/dev/null
 {
   echo "commit $(git rev-parse HEAD) end $(date -u +%FT%TZ)"
-  for f in workspace conf-local conf-remote frozen-v01 k-24 k-300 k-300-local crash startup sdk coverage checks msrv audit; do
+  for f in workspace inv-040 conf-local conf-remote frozen-v01 k-24 k-300 k-300-local crash startup sdk coverage checks msrv audit; do
     t=$out/$f.txt
     rc=$(grep -oE "^== $f end .* rc [0-9]+" "$t" | awk '{print $NF}')
     sum() { grep -E '^test result' "$t" | awk -v c="$1" '{s+=$c} END{print s+0}'; }
