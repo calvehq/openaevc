@@ -323,12 +323,15 @@ pub(crate) fn run_verification(
         remediation_subject: remediation.clone(),
     };
     let invocation = ext::invocation_id(tx);
+    // One read of the artifact decides the runner for the class, the policy, the journaling
+    // and the run (`invoke_as` refuses bytes of another kind).
+    let runner = ext::runner_of(tx, &rec);
     let external =
-        ext::predicted_class(tx, &rec, &op) == crate::protocol::SideEffectClass::External;
+        ext::predicted_class(&rec, &op, &runner) == crate::protocol::SideEffectClass::External;
     check_rerun(tx, pack, s.generation, &verifier, rerun_of.as_deref())?;
     // Runner policy first: an invocation refused before any spawn is not an external
     // invocation and must not be journaled as one (MA-37, AEVC-EXT-0014/0015).
-    ext::check_runner(tx, &rec, &op)?;
+    ext::check_runner(tx, &rec, &op, &runner)?;
     // Likewise host-side preflight: a missing, changed or unverifiable artifact, or verification
     // at capacity, is refused before the invocation is journaled (ADR 0037).
     let prepared = if external {
@@ -361,6 +364,7 @@ pub(crate) fn run_verification(
         invocation.clone(),
         rerun_of,
         prepared,
+        runner,
     )?;
     let (collected, ext_ref, info) = (inv.collected, inv.extension, inv.info);
     let out: VerifyOutput = ext::decode(&rec, inv.output)?;

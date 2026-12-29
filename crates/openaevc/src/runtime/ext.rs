@@ -302,8 +302,14 @@ pub(crate) fn runner_of(tx: &Tx<'_>, rec: &ExtensionRecord) -> host::Runner {
 
 /// Runner policy (AEVC-EXT-0015): operations the Namespace host requires confined never run
 /// unconfined, and an unconfined runner needs the registration's explicit approval.
-pub(crate) fn check_runner(tx: &Tx<'_>, rec: &ExtensionRecord, op: &Operation) -> Result<()> {
-    let runner = runner_of(tx, rec);
+/// `runner` is read once per command ([`runner_of`]) and the same value is compared with the
+/// bytes that run, so the policy always applies to what executes.
+pub(crate) fn check_runner(
+    tx: &Tx<'_>,
+    rec: &ExtensionRecord,
+    op: &Operation,
+    runner: &host::Runner,
+) -> Result<()> {
     if runner.confines() {
         return Ok(());
     }
@@ -337,11 +343,11 @@ pub(crate) fn check_runner(tx: &Tx<'_>, rec: &ExtensionRecord, op: &Operation) -
 /// The side-effect class an invocation of `op` would have (AEVC-EXT-0014): `none` only under a
 /// confining runner with no external capability granted.
 pub(crate) fn predicted_class(
-    tx: &Tx<'_>,
     rec: &ExtensionRecord,
     op: &Operation,
+    runner: &host::Runner,
 ) -> crate::protocol::SideEffectClass {
-    if !runner_of(tx, rec).confines() {
+    if !runner.confines() {
         return crate::protocol::SideEffectClass::External;
     }
     let granted: Vec<HostCapability> = grantable(rec, op)
@@ -459,6 +465,7 @@ pub(crate) fn invoke(
         invocation_id(tx),
         None,
         None,
+        runner_of(tx, rec),
     )
 }
 
@@ -494,8 +501,9 @@ pub(crate) fn invoke_as(
     invocation_id: String,
     rerun_of: Option<String>,
     prepared: Option<host::Prepared>,
+    runner: host::Runner,
 ) -> Result<Invocation> {
-    check_runner(tx, rec, &op)?;
+    check_runner(tx, rec, &op, &runner)?;
     let granted: Vec<HostCapability> = grantable(rec, &op)
         .iter()
         .copied()
@@ -505,7 +513,6 @@ pub(crate) fn invoke_as(
                 && host::SUPPORTED_HOST_CAPABILITIES.contains(c)
         })
         .collect();
-    let runner = runner_of(tx, rec);
     let class = if runner.confines() {
         crate::protocol::SideEffectClass::of_grants(&granted)
     } else {
@@ -535,8 +542,9 @@ pub(crate) fn invoke_as(
             Some(p) => p,
             None => host::prepare(&ep, &lim)?,
         };
-        // The runner policy above was applied to an earlier read of the path; the bytes that
-        // run must be of the same kind, or a swap would skip the confinement checks.
+        // The policy, the class and the caller's journaling decision were all made for
+        // `runner`, read once from the path; the bytes that run must be of the same kind, or a
+        // swap would skip the confinement checks or the external-invocation record.
         if prepared.runner(&lim.runner) != runner {
             return Err(host::HostError::Incompatible(
                 "extension artifact changed since its runner was checked".into(),

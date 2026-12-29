@@ -96,9 +96,11 @@ Work toward protocol 0.2.0. Data root schema stays 1 (no DDL change).
   subject digests change.
 - Guest WASM tables are bounded (65 536 elements each). `table.grow` could otherwise allocate
   host memory far beyond the guest memory limit (AEVC-EXT-0016).
-- An invocation is refused when the artifact bytes being run are of another kind (WASM or
-  native) than the runner its confinement policy was checked against. Before, swapping the
-  file between the check and the run could skip the confinement checks (AEVC-EXT-0015).
+- The runner (WASM or native) is read from the artifact once per command. The side-effect
+  class, the confinement policy and the external-invocation journaling all use that read, and
+  the run is refused when the verified bytes are of the other kind. Before, swapping the file
+  between separate reads could skip the confinement checks or the external-invocation record
+  (AEVC-EXT-0014, AEVC-EXT-0015).
 - A binary whose derived-index algorithm version differs from the descriptor's now marks the
   descriptor `STALE` instead of leaving it `CURRENT` with rows it did not maintain (ADR 0030).
 - `openaevc-procinfo`: a failed Windows process snapshot, or a full macOS PID buffer, is
