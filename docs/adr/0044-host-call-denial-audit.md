@@ -69,9 +69,12 @@ Append to **AEVC-EXT-0005**:
 - **Replay and recovery.** It is an ordinary hash-chained event in its own commit. A crash
   before that commit loses only the audit record, never a state change. A retried request runs
   the command again and records a new event, like a repeated authorization denial.
-- **Bounded.** Each denial terminates its invocation, so there is at most one event per command.
-  That is the same bound as `authorization.denied`, which already limits audit growth to the
-  request rate and its admission controls.
+- **Bounded per command, not in total.** Each denial terminates its invocation, so there is at
+  most one event per command. Nothing bounds the rate. Admission controls bound concurrency,
+  not throughput, and the existing `authorization.denied` events are unbounded the same way: the
+  2026-12-29 adversarial review sent one signed, denied query 200 times and got 200 journal
+  events. A per-principal denial budget, refused as overload before authorization, would bound
+  both. That is a separate owner decision, which this ADR does not need.
 
 ## Tests the implementation must add
 

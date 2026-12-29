@@ -108,6 +108,12 @@ pub(crate) fn maintain(tx: &mut Tx<'_>) -> Result<()> {
         return Ok(());
     };
     if !d.usable() {
+        // An index of another algorithm version is not maintained here, so it can no longer
+        // be CURRENT: a later binary of that version must not serve it without a rebuild.
+        if d.status == "CURRENT" {
+            d.status = "STALE".into();
+            tx.put(META, &mkey, &d)?;
+        }
         return Ok(());
     }
     let mut changed = false;

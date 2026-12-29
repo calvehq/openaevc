@@ -129,3 +129,34 @@ first-page budget cannot be measured without one.
   in authoritative, hash-chained state (a schema change), or giving up the index's speed.
   Test: `derived_index.rs::a_missing_row_is_detected_not_silently_omitted`.
 
+
+## Later status (2026-12-29): adversarial review
+
+A maintainer-led, AI-assisted adversarial review of the v0.2.0 candidate (not an independent
+human review) found two further issues.
+
+- **The residual above is wider than stated. Open against AEVC-LIFE-0012.** The count check
+  covers the whole state, but rows are checked only on the requested page. A store writer can
+  hide a pack without touching the descriptor:
+  - delete the pack's row;
+  - add a junk row in the same state beyond the page.
+
+  The count still agrees, and the first page is served as `index: "derived"`,
+  `index_stale: false`, without the pack. A later page reaches the junk row and refuses its
+  cursor with `CONFLICT`, but the first page was already served as clean. Accidental damage of
+  this exact shape is implausible; it takes deliberate writes to derived rows, the same
+  attacker as the residual above. The specification's requirement stays as written ("never
+  omit, add or change a row"), and the reference runtime does not yet meet it against this
+  attacker. Options for the owner:
+  - commit the per-state counts, or an order-independent digest of each state's pack IDs, in
+    authoritative, hash-chained state, and compare it over the state's index keys;
+  - limit the requirement to damage that the checks can see, stating the store-writer
+    exclusion. This weakens the specification and needs explicit approval.
+
+  `index verify` and the authoritative listing detect the edit either way.
+- **Fixed: a version-skew window.** A binary whose index algorithm version differs from the
+  descriptor's does not maintain the rows. It also left the descriptor `CURRENT`, so after a
+  rollback a binary of the descriptor's version served rows that miss the packs committed
+  meanwhile. Such a binary now marks the descriptor `STALE` (a third status besides `BUILDING`
+  and `CURRENT`); listings then use the scan until `index rebuild`.
+  Test: `derived_index.rs::packs_written_under_another_index_version_mark_it_stale`.

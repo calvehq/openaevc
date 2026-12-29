@@ -336,3 +336,43 @@ fn an_indexed_page_scans_only_its_page_whatever_the_namespace_size() {
     assert_eq!(scan["scanned"], 2_000);
     assert_eq!(indexed["packs"], scan["packs"]);
 }
+
+/// A binary of another index algorithm version commits packs without maintaining the index; it
+/// marks the index STALE, so a binary of the index's version never serves the rows it missed.
+#[test]
+fn packs_written_under_another_index_version_mark_it_stale() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Identity::generate();
+    let (h, store) = Harness::sqlite_with_store(dir.path(), None);
+    let ns = h.create_namespace(&root);
+    populate(&h, &root, ns);
+    let c = h.client(&root, ns);
+    let set_version = |v: u64| {
+        let key = format!("{ns}/pack_status");
+        let row = store.get_aggregate("derived.meta", &key).unwrap().unwrap();
+        let mut body = row.body.clone();
+        body["algorithm_version"] = json!(v);
+        store
+            .commit(WriteBatch {
+                aggregates: vec![AggregatePut {
+                    kind: "derived.meta".into(),
+                    key,
+                    expected_version: row.version,
+                    body,
+                }],
+                ..Default::default()
+            })
+            .unwrap();
+    };
+    set_version(99);
+    let added = h.create_pack(&root, ns);
+    set_version(2);
+    let page = list(&c, Some(PackState::Open), None, 100, false).unwrap();
+    // A STALE index is unusable, so the listing is the (complete) authoritative scan.
+    assert_eq!(page["index"], "authoritative", "{page}");
+    assert!(page["packs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["pack"] == added.to_string()));
+}
