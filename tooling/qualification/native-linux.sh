@@ -101,7 +101,8 @@ stage workspace HOME="$canary" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_H
 {
   echo "== inv-040 start $(date -u +%FT%TZ)"
   written=$(find "$canary" -mindepth 1 | sed "s|^$canary|~|")
-  changed=$(diff <(echo "$before") <(git status --porcelain --untracked-files=all))
+  after=$(git status --porcelain --untracked-files=all)
+  changed=; [ "$before" = "$after" ] || changed=$(diff <(echo "$before") <(echo "$after"))
   echo "written under HOME: ${written:-none}"; echo "checkout changes: ${changed:-none}"
   if [ -z "$written$changed" ]; then echo "test result: ok. 1 passed; 0 failed; 0 ignored"; rc=0
   else echo "test inv_040_canary ... FAILED"; echo "test result: FAILED. 0 passed; 1 failed; 0 ignored"; rc=1; fi
