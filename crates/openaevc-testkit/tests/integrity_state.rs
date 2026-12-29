@@ -223,3 +223,77 @@ fn interrupted_commits_leave_verifiable_all_or_nothing_state() {
         assert!(s.verify_integrity().unwrap().ok(), "{fp:?}");
     }
 }
+
+/// A real I/O error while staging a CAS file behaves like the `AfterCasTempWrite` failpoint:
+/// retryable `INTERNAL`, nothing committed, a clean retry, and a verifiable root (plan §5.5).
+/// The object directories are made read-only, so the write fails in `create_dir_all` (a new
+/// shard) or in `rename` after the temp file is written (an existing shard).
+#[cfg(unix)]
+#[test]
+fn a_real_cas_write_error_rolls_back_like_the_failpoint() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let (who, ns, pack, _) = populated(dir.path());
+    let cas = dir.path().join("objects/sha256");
+    let set_mode = |mode: u32| {
+        for d in std::iter::once(cas.clone()).chain(
+            std::fs::read_dir(&cas)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| p.is_dir()),
+        ) {
+            std::fs::set_permissions(&d, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+    };
+    let store = Arc::new(SqliteStore::open(dir.path(), SqliteOptions::create()).unwrap());
+    let h = Harness::build(store.clone(), FixedClock::new(EPOCH_2025), |_| {});
+    let candidate = h.seal(&who, ns, pack);
+    let env = h
+        .client(&who, ns)
+        .command_envelope(Command::RegisterEvidence {
+            pack,
+            generation: h.pack(&who, ns, pack).generation,
+            candidate,
+            kind: "org.example.log".into(),
+            payload: Blob {
+                media_type: "text/plain".into(),
+                data: vec![b'y'; 20_000],
+            },
+            schema: None,
+            sources: vec![],
+            extension: None,
+            payload_ref: None,
+        });
+    let events = h.events(&who, ns).len();
+    set_mode(0o555);
+    if std::fs::write(cas.join("probe"), b"").is_ok() {
+        // Permissions are not enforced for this user (root): no real error can be produced.
+        std::fs::remove_file(cas.join("probe")).unwrap();
+        set_mode(0o755);
+        eprintln!("skipped: directory permissions are not enforced for this user");
+        return;
+    }
+    let e = h.rt.execute(env.clone()).unwrap_err();
+    set_mode(0o755);
+    assert_eq!(e.code, ErrorCode::Internal, "{e}");
+    assert!(e.retryable, "a storage I/O failure is retryable: {e}");
+    assert_eq!(h.events(&who, ns).len(), events, "nothing was committed");
+    h.rt.execute(env)
+        .expect("the retry succeeds once the disk works");
+    let registered = h
+        .events(&who, ns)
+        .iter()
+        .filter(|e| e["kind"] == "evidence.registered")
+        .count();
+    assert_eq!(registered, 1);
+    drop(h);
+    drop(store);
+    let s = offline(dir.path());
+    assert!(openaevc::store::verify_state(&s, &ns).unwrap().is_empty());
+    assert!(s.verify_integrity().unwrap().ok());
+    assert_eq!(
+        std::fs::read_dir(dir.path().join("tmp")).unwrap().count(),
+        0,
+        "startup recovery removes the temp file a failed write left"
+    );
+}

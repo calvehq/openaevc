@@ -472,6 +472,27 @@ fn transcript_and_content_need_resource_read_authority() {
         assert_eq!(e.code, ErrorCode::Forbidden, "{d}: {e}");
         assert_eq!(e.missing_action.as_deref(), Some("resource.read"), "{d}");
     }
+    // Each denial is journaled (AEVC-AUTH-0007), attributed to alice, and names only the
+    // action and code: no digest, content or resource of the protected object.
+    let denials: Vec<Value> = h
+        .events(&root, ns)
+        .into_iter()
+        .filter(|e| e["kind"] == "authorization.denied")
+        .collect();
+    assert_eq!(denials.len(), 4, "{denials:?}");
+    for e in &denials {
+        assert_eq!(e["actor"], json!(alice.id()), "{e}");
+        assert_eq!(e["body"]["action"], "resource.read", "{e}");
+        assert_eq!(e["body"]["code"], "FORBIDDEN", "{e}");
+        let text = e.to_string();
+        for secret in [
+            td.to_string(),
+            content.to_string(),
+            "fixture.transcript".into(),
+        ] {
+            assert!(!text.contains(&secret), "{secret} leaked: {e}");
+        }
+    }
     let filtered = h
         .client(&alice, ns)
         .query(Query::GetTranscript { digest: td })
