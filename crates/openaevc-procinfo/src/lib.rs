@@ -149,7 +149,8 @@ mod imp {
         let bytes = (pids.len() * std::mem::size_of::<libc::c_int>()) as libc::c_int;
         // SAFETY: `pids` is a writable buffer of `bytes` bytes.
         let n = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast::<c_void>(), bytes) };
-        if n <= 0 {
+        // A full buffer may have cut the list short: unreadable, never a partial answer.
+        if n <= 0 || n as usize >= pids.len() {
             return None;
         }
         pids.truncate(n as usize);
@@ -233,6 +234,11 @@ mod imp {
         let mut out = vec![];
         // SAFETY: `e` is an entry struct whose `dwSize` gives its size.
         let mut more = unsafe { Process32FirstW(snap.0, &mut e) } != 0;
+        // A snapshot always holds at least the System process: a failed first read is an error,
+        // never an empty process list (which would pass a leftover-process check).
+        if !more {
+            return None;
+        }
         while more {
             if let Some(p) = image(e.th32ProcessID) {
                 out.push((e.th32ProcessID, p));

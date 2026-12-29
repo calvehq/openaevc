@@ -87,6 +87,22 @@ Work toward protocol 0.2.0. Data root schema stays 1 (no DDL change).
   handshake case prints them on failure.
 
 ### Fixed
+- Startup re-hashes the whole event journal, not only the part after the latest signed
+  checkpoint. State replay reads every delta from genesis, so a modified event body behind
+  the checkpoint was accepted (AEVC-REC-0002, AEVC-REC-0005).
+- The remediation subject identified targets including their version digest, and counted
+  "later" effects from the first failure on any target. Targets are now identified by kind,
+  locator and extension, and "later" is counted per target (AEVC-LIFE-0010). Remediation
+  subject digests change.
+- Guest WASM tables are bounded (65 536 elements each). `table.grow` could otherwise allocate
+  host memory far beyond the guest memory limit (AEVC-EXT-0016).
+- An invocation is refused when the artifact bytes being run are of another kind (WASM or
+  native) than the runner its confinement policy was checked against. Before, swapping the
+  file between the check and the run could skip the confinement checks (AEVC-EXT-0015).
+- A binary whose derived-index algorithm version differs from the descriptor's now marks the
+  descriptor `STALE` instead of leaving it `CURRENT` with rows it did not maintain (ADR 0030).
+- `openaevc-procinfo`: a failed Windows process snapshot, or a full macOS PID buffer, is
+  unreadable (`None`), never an empty or partial process list.
 - A derived `ListChangePacks` page could silently leave out a pack whose index row was missing
   (`index_stale: false`). The index descriptor now counts packs per state (algorithm version 2),
   and a derived page is served only when the row count matches and every row checks out;
