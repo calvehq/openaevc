@@ -390,12 +390,63 @@ mod tests {
         assert_eq!(resident_bytes(u32::MAX - 1), None);
     }
 
+    /// Scenario K's sensitivity: another process that touches 192 MiB after its baseline is
+    /// read shows growth above the 160 MiB bound, so buffering a 300 MiB object whole in the
+    /// serving process could not pass unseen.
     #[test]
-    #[ignore = "run as a child process by another_process_and_a_missing_one"]
-    fn idle_child() {
-        if std::env::var_os("AEVC_PROCINFO_IDLE").is_some() {
-            std::thread::sleep(std::time::Duration::from_secs(60));
+    fn another_processs_allocation_is_seen() {
+        let go = std::env::temp_dir().join(format!("openaevc-procinfo-go-{}", std::process::id()));
+        let _ = std::fs::remove_file(&go);
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::idle_child",
+                "--ignored",
+                "--test-threads=1",
+            ])
+            .env("AEVC_PROCINFO_IDLE", "1")
+            .env("AEVC_PROCINFO_GO", &go)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let start = std::time::Instant::now();
+        let base = loop {
+            if let Some(r) = resident_bytes(pid) {
+                break r;
+            }
+            assert!(start.elapsed().as_secs() < 30, "child memory unreadable");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        std::fs::write(&go, b"").unwrap();
+        let mut peak = base;
+        while peak < base + 160 * MIB && start.elapsed().as_secs() < 60 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            peak = peak.max(resident_bytes(pid).expect("every sample is readable"));
         }
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let _ = std::fs::remove_file(&go);
+        assert!(peak >= base + 160 * MIB, "base {base} peak {peak}");
+    }
+
+    #[test]
+    #[ignore = "run as a child process by the cross-process tests"]
+    fn idle_child() {
+        if std::env::var_os("AEVC_PROCINFO_IDLE").is_none() {
+            return;
+        }
+        let mut region = None;
+        if let Some(go) = std::env::var_os("AEVC_PROCINFO_GO") {
+            while !std::path::Path::new(&go).exists() {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let r = Region::map((192 * MIB) as usize);
+            r.touch();
+            region = Some(r);
+        }
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        drop(region);
     }
 
     #[test]
