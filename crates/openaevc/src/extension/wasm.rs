@@ -141,6 +141,20 @@ const GUEST_STACK: usize = 8 * 1024 * 1024;
 /// (compilation included). Frames the host sends on the returned sender reach the guest's
 /// `aevc.read`; the guest's `aevc.write` output arrives on the returned receiver, which
 /// disconnects when the guest stops for any reason.
+/// Elements per guest table. A table lives outside linear memory, so without this bound
+/// `table.grow` could allocate host memory far beyond `max_memory` (AEVC-EXT-0016).
+const MAX_TABLE_ELEMENTS: usize = 65_536;
+
+fn store_limits(max_memory: usize) -> StoreLimits {
+    StoreLimitsBuilder::new()
+        .memory_size(max_memory)
+        .memories(1)
+        .tables(4)
+        .table_elements(MAX_TABLE_ELEMENTS)
+        .instances(1)
+        .build()
+}
+
 pub(crate) fn start(
     bytes: &[u8],
     limits: &WasmLimits,
@@ -162,12 +176,7 @@ pub(crate) fn start(
         deadline,
         max_transfer: limits.max_transfer,
         digest: *crate::crypto::sha256(bytes).as_bytes(),
-        limits: StoreLimitsBuilder::new()
-            .memory_size(limits.max_memory)
-            .memories(1)
-            .tables(4)
-            .instances(1)
-            .build(),
+        limits: store_limits(limits.max_memory),
     };
     let (bytes, limits) = (bytes.to_vec(), limits.clone());
     thread::Builder::new()
@@ -250,4 +259,48 @@ pub(crate) fn start(
 
 fn cancel_requested(store: &Store<Io>) -> bool {
     store.data().cancel.load(Ordering::SeqCst)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `(module (table 0 funcref) (func (export "f") (param i32) (result i32)
+    ///   ref.null func local.get 0 table.grow 0))`
+    const TABLE_GROW: &[u8] = &[
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x06, 0x01, 0x60, 0x01, 0x7f, 0x01,
+        0x7f, 0x03, 0x02, 0x01, 0x00, 0x04, 0x04, 0x01, 0x70, 0x00, 0x00, 0x07, 0x05, 0x01, 0x01,
+        0x66, 0x00, 0x00, 0x0a, 0x0b, 0x01, 0x09, 0x00, 0xd0, 0x70, 0x20, 0x00, 0xfc, 0x0f, 0x00,
+        0x0b,
+    ];
+
+    #[test]
+    fn table_growth_is_bounded() {
+        let engine = Engine::new(&Config::default());
+        let module = Module::new(&engine, TABLE_GROW).unwrap();
+        let mut store = Store::new(&engine, store_limits(64 << 20));
+        store.limiter(|l| l);
+        let instance = Linker::new(&engine)
+            .instantiate_and_start(&mut store, &module)
+            .unwrap();
+        let grow = instance.get_typed_func::<i32, i32>(&store, "f").unwrap();
+        assert_eq!(
+            grow.call(&mut store, 1_000).unwrap(),
+            0,
+            "a small table grows"
+        );
+        // 30 million elements took about 120 MiB of host memory without the bound.
+        assert_eq!(grow.call(&mut store, 30_000_000).unwrap(), -1);
+        let past = (MAX_TABLE_ELEMENTS - 1_000 + 1) as i32;
+        assert_eq!(
+            grow.call(&mut store, past).unwrap(),
+            -1,
+            "one past the bound"
+        );
+        assert_eq!(
+            grow.call(&mut store, past - 1).unwrap(),
+            1_000,
+            "up to the bound"
+        );
+    }
 }

@@ -535,6 +535,13 @@ pub(crate) fn invoke_as(
             Some(p) => p,
             None => host::prepare(&ep, &lim)?,
         };
+        // The runner policy above was applied to an earlier read of the path; the bytes that
+        // run must be of the same kind, or a swap would skip the confinement checks.
+        if prepared.runner(&lim.runner) != runner {
+            return Err(host::HostError::Incompatible(
+                "extension artifact changed since its runner was checked".into(),
+            ));
+        }
         host::invoke_prepared(
             prepared,
             &lim,

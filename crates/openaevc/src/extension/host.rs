@@ -538,6 +538,17 @@ pub fn prepare(ep: &Entrypoint, limits: &HostLimits) -> Result<Prepared, HostErr
     })
 }
 
+impl Prepared {
+    /// The runner these verified bytes run under: what is executed, not what an earlier read
+    /// of the path showed.
+    pub fn runner(&self, native: &Runner) -> Runner {
+        match self.exe {
+            Exe::Wasm(_) => Runner::Wasm,
+            Exe::Native(_) => native.clone(),
+        }
+    }
+}
+
 impl Session {
     fn spawn(ep: &Entrypoint, limits: &HostLimits) -> Result<Self, HostError> {
         Self::start(prepare(ep, limits)?, limits)
