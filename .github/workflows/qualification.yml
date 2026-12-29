@@ -1,0 +1,157 @@
+name: qualification
+# Release qualification on GitHub-hosted runners (M11):
+#   * native Linux: tooling/qualification/native-linux.sh, split into stage groups so each fits the
+#     6 h job limit; every group starts from the same commit and records its own environment;
+#   * ADR 0029 benchmarks: on a runner of their own, with nothing else in the job;
+#   * Scenario K at 24 MiB and 300 MiB, daemon-backed and embedded, on Linux, macOS and Windows.
+#
+# Hosted runners are virtual machines with shared vCPUs. They are not the ADR 0029 reference
+# environment (dedicated cores, local NVMe), so their benchmark figures are supplemental, and
+# their Linux results are non-WSL VM qualification, not bare-metal.
+#
+# Candidate: the pull request's head commit, never the synthetic merge commit. Like the mutation
+# run, it starts when the `qualification` label is added, and on later pushes only while the
+# label is on.
+on:
+  pull_request:
+    types: [labeled, synchronize]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.event.action == 'labeled' && github.event.label.name != 'qualification' && format('qualification-noop-{0}', github.run_id) || format('qualification-{0}', github.event.pull_request.number) }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  CANDIDATE: ${{ github.event.pull_request.head.sha }}
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - id: decide
+        env:
+          ACTION: ${{ github.event.action }}
+          LABEL: ${{ github.event.label.name }}
+          LABELED: ${{ contains(github.event.pull_request.labels.*.name, 'qualification') }}
+        run: |
+          run=false
+          case "$ACTION" in
+            labeled) [ "$LABEL" = qualification ] && run=true ;;
+            synchronize) [ "$LABELED" = true ] && run=true ;;
+          esac
+          echo "$ACTION label=$LABEL labeled=$LABELED -> run=$run candidate=$CANDIDATE"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+  linux:
+    name: linux (${{ matrix.group }})
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { group: workspace, stages: "workspace", build: "0" }
+          - { group: conformance, stages: "conf-local conf-remote crash", build: "0" }
+          - { group: frozen, stages: "frozen-v01", build: "0" }
+          - { group: scenario-k, stages: "k-24 k-300 k-24-local k-300-local", build: "0" }
+          - { group: checks, stages: "sdk coverage checks docs msrv audit", build: "1" }
+          # Performance-sensitive: alone on its runner, release builds only.
+          - { group: benchmarks, stages: "startup queries bench-o11 bench-d7 load", build: "1" }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v7
+        with: { ref: "${{ env.CANDIDATE }}", fetch-depth: 0, fetch-tags: true }
+      - run: test "$(git rev-parse HEAD)" = "$CANDIDATE"
+      - run: rustup show && rustup toolchain install 1.89 --profile minimal
+      - uses: actions/setup-node@v7
+        with: { node-version: "22" }
+      - uses: actions/setup-python@v7
+        with: { python-version: "3.12" }
+      - uses: actions/setup-go@v7
+        with: { go-version: "1.24" }
+      - name: bubblewrap (linux-bwrap runner) and unprivileged user namespaces
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q bubblewrap
+          # Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor by default.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          bwrap --unshare-user --ro-bind / / true
+      - if: contains(matrix.stages, 'audit')
+        run: cargo install --locked cargo-deny
+      - name: native-linux.sh
+        env:
+          QUAL_STAGES: ${{ matrix.stages }}
+          QUAL_SKIP_BUILD: ${{ matrix.build }}
+        run: tooling/qualification/native-linux.sh "$CANDIDATE" "$RUNNER_TEMP/q"
+      - name: verdict
+        run: |
+          s=$RUNNER_TEMP/q/out/SUMMARY.txt
+          cat "$s"
+          # A stage fails on a non-zero or missing exit status, or on any failed test.
+          ! grep -E 'rc=([^0]|$)| failed=[1-9]' "$s"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: qualification-linux-${{ matrix.group }}-${{ env.CANDIDATE }}
+          path: ${{ runner.temp }}/q/out
+          retention-days: 90
+
+  scenario-k:
+    name: scenario K (${{ matrix.os }}, ${{ matrix.size }}, ${{ matrix.path }})
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+        size: ["25165824", "314572800"]
+        path: [daemon, embedded]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 350
+    defaults:
+      run: { shell: bash }
+    steps:
+      - uses: actions/checkout@v7
+        with: { ref: "${{ env.CANDIDATE }}" }
+      - run: test "$(git rev-parse HEAD)" = "$CANDIDATE"
+      - run: rustup show
+      - name: environment
+        run: |
+          mkdir -p out
+          {
+            echo "commit $(git rev-parse HEAD) tree $(git rev-parse 'HEAD^{tree}') start $(date -u +%FT%TZ)"
+            echo "runner ${{ runner.os }} ${{ runner.arch }} image ${ImageOS:-} ${ImageVersion:-}"
+            uname -a
+            rustc -V; cargo -V
+            case "${{ runner.os }}" in
+              macOS) sw_vers; sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize; df -h . ;;
+              Windows) cmd //c ver; wmic cpu get name,numberofcores 2>/dev/null || true; wmic computersystem get totalphysicalmemory 2>/dev/null || true; df -h . ;;
+            esac
+          } > out/env.txt 2>&1
+          cat out/env.txt
+      - name: procinfo self-checks (own and another process's memory, allocation sensitivity)
+        run: cargo test --locked -p openaevc-procinfo 2>&1 | tee out/procinfo.txt
+      - name: scenario K
+        env:
+          OPENAEVC_SCENARIO_K_BYTES: ${{ matrix.size }}
+          CONFORMANCE_FILTER: scenario.k
+        run: |
+          if [ "${{ matrix.path }}" = daemon ]; then
+            cmd=(cargo test --locked -p openaevcd --all-features --test scenario_k -- --exact scenario_k_daemon_passes_full_conformance_remotely --nocapture)
+          elif [ "${{ matrix.size }}" = 314572800 ]; then
+            cmd=(cargo test --locked -p openaevc-testkit --all-features --test scenarios -- --ignored --exact k::large_300_mib --nocapture)
+          else
+            # The FULL-profile size, in-process over SQLite (the memory store keeps every byte).
+            cmd=(cargo test --locked -p openaevc-testkit --all-features --test scenarios -- --exact k::in_process_sqlite --nocapture)
+          fi
+          echo "${cmd[*]}" > out/scenario-k.txt
+          set -o pipefail
+          "${cmd[@]}" 2>&1 | tee -a out/scenario-k.txt
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: qualification-k-${{ matrix.os }}-${{ matrix.size }}-${{ matrix.path }}-${{ env.CANDIDATE }}
+          path: out
+          retention-days: 90
