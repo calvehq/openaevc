@@ -1,6 +1,6 @@
 # 0025. Ordered `blob_manifest` for large objects (PADR-25, fixes D9)
 
-- Status: **items 1–4 implemented (proposed text). Owner decision (2026-11-28):** approved a distinct private staging lifecycle for chunk uploads. Staged content is not indexed or generally readable until finalization, and existing immutable-object import semantics stay. The staging amendment (quotas, expiry, abort, restart recovery, sweeps, idempotency, cross-Namespace protection, atomic index admission) is to be written and implemented (D9).
+- Status: **implemented on `feat/v0.2.0` (items 1–4 and Amendment A); formal acceptance not yet recorded.** Owner decision (2026-11-28): approved a distinct private staging lifecycle for chunk uploads; staged content is not indexed or generally readable until finalization, and existing immutable-object import semantics stay. Amendment A below is that lifecycle. See "Later status (2026-12-28)".
 - Plan: §9.4.1 (O8; C10, C20, C27), milestones M1 (normative text) → M7/M10 (implementation)
 
 ## Context
@@ -95,3 +95,31 @@ stays forever. Staging is a separate, private lifecycle.
 7. **Storage.** Session rows are authoritative state (state-delta covered). Ending a session
    deletes its rows, which requires aggregate deletes in `WriteBatch` and `state_delta`
    (a delete entry covered by the hash chain like a put).
+
+## Later status (2026-12-28)
+
+Reviewed against the implementation and tests; no open correctness, security or compatibility
+concern was found.
+
+- **Items 1–4:** the object kind, decode-time bounds, the configured maximum, and INV-053
+  admission with `CONTENT_MISSING` / `DIGEST_MISMATCH` are built. The largest manifest fits the
+  16 MiB limits (`m1_size_bounds.rs`).
+- **Item 5 is superseded by Amendment A.** Chunks are staged with the signed `PutStagedChunk`
+  command on the ordinary command endpoint, not one `PUT /v1/objects/{digest}` per chunk.
+  `ComputeMissingObjects`, `ListManifestChunks` and the atomic `PutImmutableObjects` batch exist
+  as described.
+- **Item 6 is realised by Amendment A, items 3, 5 and 7:** expired sessions are swept, and GC
+  protects bytes a live session references.
+- **Amendment A has a test for each guarantee:**
+  - private until finalize, and finalize admits to the index atomically;
+  - ownership and `CONFLICT` for another principal;
+  - the per-principal quota, with the reservation released on abort;
+  - expiry and sweep;
+  - restart durability;
+  - invisibility to other Namespaces;
+  - GC protection;
+  - idempotent begin, stage and finalize.
+
+  These are in `staging.rs`. Crash points are in `chunked_crash.rs`, and conformance covers it
+  in the large-object and partial-transfer scenarios.
+
