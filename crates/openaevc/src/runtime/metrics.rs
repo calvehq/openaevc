@@ -13,6 +13,8 @@ pub struct Metrics {
     executions_lost: AtomicU64,
     extension_invocations: AtomicU64,
     extension_failures: AtomicU64,
+    fence_conflicts: AtomicU64,
+    overload_rejections: AtomicU64,
 }
 
 impl Metrics {
@@ -28,6 +30,25 @@ impl Metrics {
 
     pub(crate) fn denial(&self) {
         self.denials.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// A command's Namespace moved while its extension call ran without the runtime lock (D7).
+    pub(crate) fn fence_conflict(&self) {
+        self.fence_conflicts.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn fence_conflicts(&self) -> u64 {
+        self.fence_conflicts.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn overload_rejection(&self) {
+        self.overload_rejections.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Requests refused for overload before they were processed (ADR 0026). Volatile,
+    /// best-effort telemetry: in memory only, reset at restart, never journalled.
+    pub fn overload_rejections(&self) -> u64 {
+        self.overload_rejections.load(Ordering::Relaxed)
     }
 
     pub(crate) fn lost(&self, n: u64) {
@@ -78,6 +99,11 @@ impl Metrics {
             (
                 "openaevc_extension_failures_total",
                 &self.extension_failures,
+            ),
+            ("openaevc_fence_conflicts_total", &self.fence_conflicts),
+            (
+                "openaevc_overload_rejections_volatile_total",
+                &self.overload_rejections,
             ),
         ] {
             out.push_str(&format!(

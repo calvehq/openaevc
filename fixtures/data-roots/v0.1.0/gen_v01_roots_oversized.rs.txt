@@ -1,0 +1,103 @@
+//! Writes the v0.1.0 data-root fixture `oversized-result/`: a qualified pack whose stored
+//! verification result carries 1,025 facts, one more than the per-result limit 0.1.1 enforces at
+//! admission and 0.1.2 enforces on stored results. v0.1.0 had no such limit, so it stored and
+//! qualified the result. Runtime, store, SDK and testkit are unmodified v0.1.0; the producing
+//! extension is the v0.1.0 conformance-fixtures binary with one added test mode,
+//! `fact-flood-mode.patch`. Run only at the v0.1.0 tag (git archive), with that patch applied:
+//! `OUT=<dir> cargo test -p openaevc-testkit --all-features --test gen_v01_roots_oversized -- --ignored`
+
+use std::path::Path;
+use std::sync::Arc;
+
+use openaevc::core::FixedClock;
+use openaevc::protocol::*;
+use openaevc::store::{Durability, SqliteOptions, SqliteStore};
+use openaevc_testkit::*;
+use serde_json::json;
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let p = e.path();
+        let name = e.file_name();
+        if name == "locks" || name == "tmp" || name.to_string_lossy().ends_with("-shm") {
+            continue;
+        }
+        if p.is_dir() {
+            copy_dir(&p, &to.join(name));
+        } else {
+            std::fs::copy(&p, to.join(name)).unwrap();
+        }
+    }
+}
+
+/// One more than the per-result fact limit 0.1.1 introduced.
+const FACTS: usize = 1025;
+
+#[test]
+#[ignore = "fixture generator"]
+fn generate_v01_roots_oversized() {
+    let out = std::path::PathBuf::from(std::env::var("OUT").expect("OUT"));
+    let ext = Extensions::install();
+    std::fs::copy(
+        ext.path("conformance-fixture-well-behaved"),
+        ext.dir.path().join("conformance-fixture-fact-flood"),
+    )
+    .unwrap();
+    let d = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(
+        d.path(),
+        SqliteOptions {
+            durability: Durability::Normal,
+            ..SqliteOptions::create()
+        },
+    )
+    .unwrap();
+    let dir = ext.dir.path().to_path_buf();
+    let h = Harness::build(Arc::new(store), FixedClock::new(EPOCH_2025), move |c| {
+        c.extension_dirs = vec![dir];
+    });
+    let owner = Identity::from_seed([0x55; 32]);
+    let ns = h.create_namespace(&owner);
+    h.setup_kv(&owner, ns, &ext);
+    h.register_extension(&owner, ns, &ext, "conformance-fixture-fact-flood");
+    // Accepted history that must survive the later refusal unchanged.
+    let (earlier_pack, earlier) = h.promote_new(&owner, ns, vec![kv_set("history/a", "1")]);
+
+    let pack = h.create_pack(&owner, ns);
+    let candidate = h.seal(&owner, ns, pack);
+    let verification = h
+        .verify(&owner, ns, pack, "fixture.fact-flood.check", json!({}))
+        .unwrap();
+    let q = h.qualify(&owner, ns, pack);
+    let p = h.pack(&owner, ns, pack);
+    assert_eq!(p.state, PackState::Qualified, "v0.1.0 qualifies the oversized result");
+    let events = h.events(&owner, ns).len();
+    drop(h);
+    copy_dir(d.path(), &out.join("oversized-result"));
+    std::fs::write(
+        out.join("oversized-result/fixture.json"),
+        serde_json::to_vec_pretty(&json!({
+            "written_by": "openaevc 0.1.0 (5720d3e), rusqlite 0.37, git archive v0.1.0 + fact-flood-mode.patch, Durability::Normal",
+            "clock_unix_nanos": EPOCH_2025,
+            "namespace": ns,
+            "owner_seed": "55".repeat(32),
+            "owner": owner.id(),
+            "kv_digest": ext.digest("openaevc-ext-reference-kv"),
+            "fact_flood_digest": ext.digest("conformance-fixture-fact-flood"),
+            "earlier_pack": earlier_pack,
+            "earlier_promoted": earlier,
+            "pack": pack,
+            "pack_generation": p.generation,
+            "pack_state": p.state,
+            "candidate": candidate,
+            "facts": FACTS,
+            "verification": verification.result.digest,
+            "qualification": q.result.state,
+            "events": events,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+}

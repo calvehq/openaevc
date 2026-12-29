@@ -223,16 +223,27 @@ fn body_or_error(body: Result<Bytes, BytesRejection>) -> Result<Bytes, ProtocolE
     body.map_err(|r| err::invalid(format!("request body rejected: {}", r.body_text())))
 }
 
+/// The request ID and operation (`body.type`, or `kind` for a GET path) of a signed envelope
+/// value, for the debug-level request record.
+fn label(env: &Value, kind: &str) -> (String, String) {
+    (
+        env["request_id"].as_str().unwrap_or("-").to_owned(),
+        env["body"]["type"].as_str().unwrap_or(kind).to_owned(),
+    )
+}
+
 async fn blocking<T: Send + 'static>(
     s: &AppState,
+    (request_id, op): (String, String),
     f: impl FnOnce(Arc<Runtime>) -> Result<T, ProtocolError> + Send + 'static,
 ) -> Result<T, ProtocolError> {
     s.health.requests.fetch_add(1, Ordering::Relaxed);
     let rt = s.rt.clone();
-    let task = tokio::task::spawn_blocking(move || f(rt));
-    let r = match tokio::time::timeout(s.cfg.request_timeout, task).await {
-        Ok(Ok(r)) => r,
-        Ok(Err(_)) => Err(err::internal("request handler failed")),
+    let started = std::time::Instant::now();
+    let task = tokio::task::spawn_blocking(move || (started.elapsed(), f(rt)));
+    let (queued, r) = match tokio::time::timeout(s.cfg.request_timeout, task).await {
+        Ok(Ok((q, r))) => (Some(q), r),
+        Ok(Err(_)) => (None, Err(err::internal("request handler failed"))),
         Err(_) => {
             // The runtime may still commit the request: its outcome is unknown. Retrying is
             // safe only with the *same* envelope (idempotent by request_id, AEVC-AUTH-0006); a
@@ -241,9 +252,19 @@ async fn blocking<T: Send + 'static>(
                 "request timed out; outcome unknown: resend the same signed envelope to learn it",
             );
             e.retryable = false;
-            Err(e)
+            (None, Err(e))
         }
     };
+    // Evidence for timing investigations: time spent waiting for a blocking thread, total
+    // time, and the outcome (`queued_ms` is absent when the request timed out or panicked).
+    tracing::debug!(
+        event = "transport.request",
+        request_id = %request_id,
+        op = %op,
+        queued_ms = queued.map(|q| q.as_millis() as u64),
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        outcome = r.as_ref().map_or_else(|e| e.code.as_str(), |_| "ok"),
+    );
     if r.is_err() {
         s.health.errors.fetch_add(1, Ordering::Relaxed);
     }
@@ -265,7 +286,7 @@ async fn commands(
     let cbor = wants_cbor(&headers);
     let r = async {
         let env = decode_body(&headers, &body_or_error(body)?)?;
-        let receipt = blocking(&s, move |rt| rt.execute_value(env)).await?;
+        let receipt = blocking(&s, label(&env, "-"), move |rt| rt.execute_value(env)).await?;
         to_value(&receipt)
     }
     .await;
@@ -283,7 +304,7 @@ async fn queries(
     let cbor = wants_cbor(&headers);
     let r = async {
         let env = decode_body(&headers, &body_or_error(body)?)?;
-        blocking(&s, move |rt| rt.query_value(env)).await
+        blocking(&s, label(&env, "-"), move |rt| rt.query_value(env)).await
     }
     .await;
     match r {
@@ -310,7 +331,10 @@ async fn get_object(
                 "the signed envelope must be GetObject for this digest",
             ));
         }
-        let obj = blocking(&s, move |rt| rt.read_object_value(value, &digest)).await?;
+        let obj = blocking(&s, label(&value, "GetObject"), move |rt| {
+            rt.read_object_value(value, &digest)
+        })
+        .await?;
         Ok(obj.bytes().to_vec())
     }
     .await;
@@ -333,7 +357,10 @@ async fn put_object(
             return Err(err::invalid("the signed envelope must be PutImmutableObject for this digest with empty inline bytes"));
         }
         let payload = body_or_error(body)?.to_vec();
-        let receipt = blocking(&s, move |rt| rt.execute_with_payload_value(value, payload)).await?;
+        let receipt = blocking(&s, label(&value, "-"), move |rt| {
+            rt.execute_with_payload_value(value, payload)
+        })
+        .await?;
         to_value(&receipt)
     }
     .await;
@@ -358,7 +385,7 @@ async fn events(State(s): State<AppState>, RawQuery(q): RawQuery, headers: Heade
             .get("last-event-id")
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.parse().ok());
-        blocking(&s, move |rt| {
+        blocking(&s, label(&env, "Subscribe"), move |rt| {
             let mut sub = rt.subscribe_value(env, subjects)?;
             if let Some(r) = resume {
                 sub.set_cursor(r.max(sub.cursor()));

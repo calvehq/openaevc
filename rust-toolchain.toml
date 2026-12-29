@@ -1,4 +1,6 @@
 [toolchain]
 channel = "1.95.0"
 components = ["rustfmt", "clippy"]
+# The T1 runner fixture (extensions/wasm-fixture) is a guest module.
+targets = ["wasm32-unknown-unknown"]
 profile = "minimal"

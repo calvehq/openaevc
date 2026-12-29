@@ -3,15 +3,15 @@
 use crate::core::lifecycle::check_pack_transition;
 use crate::core::{names, IdGeneratorExt};
 use crate::protocol::{
-    err, ChangePack, CommandResult, Digest, ErrorCode, Metadata, ObjectKind, PackId, PackSpec,
-    PackState, PromotedPack, ProtocolError, QuarantineInfo, ResourceRef, RevisionInfo,
-    RevisionRelation, SealInfo, WorkUnitState,
+    err, BaselineContext, ChangePack, CommandResult, Digest, ErrorCode, Metadata, ObjectKind,
+    PackId, PackSpec, PackState, PromotedPack, ProtocolError, QuarantineInfo, ResourceRef,
+    RevisionInfo, RevisionRelation, SealInfo, WorkUnitState,
 };
 use serde_json::{json, Value};
 
 use crate::runtime::records;
 use crate::runtime::tx::Tx;
-use crate::runtime::{authz, Ctx, Result};
+use crate::runtime::{authz, authz_pack, Ctx, Result};
 
 pub(crate) fn key(tx: &Tx<'_>, id: PackId) -> String {
     records::key(&tx.ns, id)
@@ -57,9 +57,24 @@ pub(crate) fn check_generation(p: &ChangePack, expected: u64) -> Result<()> {
     Ok(())
 }
 
+/// INV-014 (as restated with DEV-03, accepted 2026-11-28) / AEVC-LIFE-0001: of writers racing
+/// the same `expected_generation`, exactly one commits. When the winner created a generation,
+/// the losers get `STALE_GENERATION`. When it did not (a seal; an abandon or promotion), the
+/// normative `INVALID_TRANSITION` / terminal-state errors stand (AEVC-LIFE-0002/0005).
+pub(crate) fn check_live_generation(p: &ChangePack, expected: u64) -> Result<()> {
+    if matches!(
+        p.state,
+        PackState::Open | PackState::Sealed | PackState::Qualified
+    ) {
+        check_generation(p, expected)?;
+    }
+    Ok(())
+}
+
 /// Loads an OPEN pack for a structural mutation at `expected` generation.
 pub(crate) fn load_mutable(tx: &mut Tx<'_>, id: PackId, expected: u64) -> Result<ChangePack> {
     let p = load(tx, id)?;
+    check_live_generation(&p, expected)?;
     if p.state != PackState::Open {
         return Err(state_error(&p, "mutate"));
     }
@@ -146,6 +161,15 @@ fn new_pack(
         &spec.conflicts_with,
         &spec.metadata,
     )?;
+    // A protocol-0.2 request records an explicit context (no Baseline unless one is named);
+    // a 0.1 request records none and keeps v0.1 meaning (AEVC-VRF-0007, AEVC-VER-0006).
+    let baseline_context = if tx.protocol >= crate::protocol::PROTOCOL_0_2 {
+        let c = spec.baseline_context.unwrap_or(BaselineContext::None);
+        check_baseline_context(tx, &c)?;
+        Some(c)
+    } else {
+        None
+    };
     let mut p = ChangePack {
         id,
         namespace: tx.ns,
@@ -167,6 +191,7 @@ fn new_pack(
         quarantine: None,
         promotion: None,
         metadata: spec.metadata,
+        baseline_context,
     };
     save(tx, &mut p, true)?;
     tx.emit(
@@ -246,7 +271,7 @@ pub(crate) fn update(
     conflicts_with: Option<Vec<Digest>>,
     metadata: Option<Metadata>,
 ) -> Result<CommandResult> {
-    authz(tx, ctx, "changepack.mutate", None)?;
+    authz_pack(tx, ctx, "changepack.mutate", id)?;
     let mut p = load_mutable(tx, id, expected)?;
     validate_fields(
         tx,
@@ -289,8 +314,9 @@ pub(crate) fn update(
 }
 
 pub(crate) fn seal(tx: &mut Tx<'_>, ctx: &Ctx, id: PackId, expected: u64) -> Result<CommandResult> {
-    authz(tx, ctx, "changepack.seal", None)?;
+    authz_pack(tx, ctx, "changepack.seal", id)?;
     let mut p = load(tx, id)?;
+    check_live_generation(&p, expected)?;
     if p.state != PackState::Open {
         return Err(state_error(&p, "seal"));
     }
@@ -310,6 +336,7 @@ pub(crate) fn seal(tx: &mut Tx<'_>, ctx: &Ctx, id: PackId, expected: u64) -> Res
             )));
         }
     }
+    super::execution::revalidate_effects(tx, &p, &p.candidate_effects, p.generation)?;
     let candidate = crate::protocol::Candidate {
         pack: id,
         generation: p.generation,
@@ -338,27 +365,55 @@ pub(crate) fn seal(tx: &mut Tx<'_>, ctx: &Ctx, id: PackId, expected: u64) -> Res
     })
 }
 
+/// A named Baseline context must be a Baseline of this Namespace (AEVC-VRF-0007).
+pub(crate) fn check_baseline_context(tx: &Tx<'_>, c: &BaselineContext) -> Result<()> {
+    if let BaselineContext::Baseline(d) = c {
+        tx.require_object::<crate::protocol::Baseline>(d, ObjectKind::Baseline)
+            .map_err(|e| {
+                ProtocolError::new(
+                    if e.code == ErrorCode::StorageIntegrityError {
+                        e.code
+                    } else {
+                        ErrorCode::NotFound
+                    },
+                    format!("baseline context {d} is not a Baseline of this Namespace"),
+                )
+                .with_object(d)
+            })?;
+    }
+    Ok(())
+}
+
+/// Reopens a sealed or qualified pack at a new generation. `rebase` *(v0.2)* sets the new
+/// generation's Baseline context; results bound to the old context never bind the new
+/// generation (AEVC-VRF-0007).
 pub(crate) fn reopen(
     tx: &mut Tx<'_>,
     ctx: &Ctx,
     id: PackId,
     expected: u64,
+    rebase: Option<BaselineContext>,
 ) -> Result<CommandResult> {
-    authz(tx, ctx, "changepack.reopen", None)?;
+    authz_pack(tx, ctx, "changepack.reopen", id)?;
     let mut p = load(tx, id)?;
+    check_live_generation(&p, expected)?;
     if !matches!(p.state, PackState::Sealed | PackState::Qualified) {
         return Err(state_error(&p, "reopen"));
     }
     check_generation(&p, expected)?;
     check_pack_transition(p.state, PackState::Open)?;
     let invalidated = p.sealed.as_ref().map(|s| s.candidate);
+    if let Some(c) = rebase {
+        check_baseline_context(tx, &c)?;
+        p.baseline_context = Some(c);
+    }
     p.state = PackState::Open;
     p.sealed = None;
     p.qualification = None;
     save(tx, &mut p, true)?;
     tx.emit(
         "changepack.reopened",
-        json!({"pack": id, "generation": p.generation, "invalidated_candidate": invalidated}),
+        json!({"pack": id, "generation": p.generation, "invalidated_candidate": invalidated, "baseline_context": p.baseline_context}),
         vec![id.to_string()],
     );
     Ok(CommandResult {
@@ -375,8 +430,9 @@ pub(crate) fn abandon(
     id: PackId,
     expected: u64,
 ) -> Result<CommandResult> {
-    authz(tx, ctx, "changepack.abandon", None)?;
+    authz_pack(tx, ctx, "changepack.abandon", id)?;
     let mut p = load(tx, id)?;
+    check_live_generation(&p, expected)?;
     if !matches!(
         p.state,
         PackState::Open | PackState::Sealed | PackState::Qualified | PackState::Quarantined
@@ -392,6 +448,8 @@ pub(crate) fn abandon(
         }
     }
     save(tx, &mut p, false)?;
+    // Interpretation 6 (owner refinement, step 7j): live executions are CANCELLED in this commit.
+    super::execution::fence_pack(tx, id, "fenced by abandonment")?;
     tx.emit(
         "changepack.abandoned",
         json!({"pack": id, "generation": p.generation}),
@@ -410,7 +468,7 @@ pub(crate) fn quarantine(
     id: PackId,
     reason: String,
 ) -> Result<CommandResult> {
-    authz(tx, ctx, "quarantine.manage", None)?;
+    authz_pack(tx, ctx, "quarantine.manage", id)?;
     let mut p = load(tx, id)?;
     if !matches!(
         p.state,
@@ -427,6 +485,7 @@ pub(crate) fn quarantine(
     });
     p.state = PackState::Quarantined;
     save(tx, &mut p, false)?;
+    super::execution::fence_pack(tx, id, "fenced by quarantine")?;
     tx.emit(
         "changepack.quarantined",
         json!({"pack": id, "reason": reason}),
@@ -440,7 +499,7 @@ pub(crate) fn quarantine(
 }
 
 pub(crate) fn release(tx: &mut Tx<'_>, ctx: &Ctx, id: PackId) -> Result<CommandResult> {
-    authz(tx, ctx, "quarantine.manage", None)?;
+    authz_pack(tx, ctx, "quarantine.manage", id)?;
     let mut p = load(tx, id)?;
     let Some(q) = p
         .quarantine

@@ -1,0 +1,79 @@
+seed 0x5eed000b
+step 72: AddWork P0 eg=2: model expects CapabilityRevoked, runtime answered CapabilityExpired: grant grt_agkb6kn2qj4oxe3nibdg34h4da expired
+
+   0 a1 Create                       want Forbidden              got Forbidden
+   1 a2 Create                       want Forbidden              got Forbidden
+   2 a2 Create                       want Forbidden              got Forbidden
+   3 a2 Create                       want Forbidden              got Forbidden
+   4 a2 Create                       want Forbidden              got Forbidden
+   5 a2 Delegate a0/G0 -> p3 ["execution.start", "execution.cancel", "kv.write", "verification.run", "baseline.create", "evidence.append", "grant.revoke"] d=1 ttl=3600001 want OK                     got OK
+   6 a0 RevokeGrant a0 G3            want OK                     got OK
+   7 a1 Create                       want Forbidden              got Forbidden
+   8 a1 Create                       want Forbidden              got Forbidden
+   9 a1 Create                       want Forbidden              got Forbidden
+  10    Advance 9999 ms
+  11 a1 Create                       want Forbidden              got Forbidden
+  12 a1 Create                       want Forbidden              got Forbidden
+  13 a1 Create                       want Forbidden              got Forbidden
+  14 a2 Create                       want Forbidden              got Forbidden
+  15 a2 Create                       want Forbidden              got Forbidden
+  16    Advance 6003 ms
+  17 a2 Create                       want Forbidden              got Forbidden
+  18 a1 Create                       want Forbidden              got Forbidden
+  19 a2 Create                       want Forbidden              got Forbidden
+  20 a0 Create                       want Forbidden              got Forbidden
+  21 a2 Create                       want Forbidden              got Forbidden
+  22 a2 Delegate a0/G0 -> p3 ["changepack.*", "execution.start", "execution.cancel", "kv.write", "namespace.read", "object.read", "baseline.create", "evidence.append", "grant.issue", "grant.revoke"] d=0 ttl=15002 want OK                     got OK  [crash AfterSqliteCommit, resent]
+  23 a2 Create                       want Forbidden              got Forbidden
+  24 replay of an accepted envelope
+  25 a0 Create                       want OK                     got OK
+  26 a2 Qualify P0 g=1               want Forbidden              got Forbidden
+  27    Advance 12000 ms
+  28 a1 Reopen P0 eg=1               want Forbidden              got Forbidden
+  29 a1 Qualify P0 g=1               want Forbidden              got Forbidden
+  30 a1 Seal P0 eg=1                 want Forbidden              got Forbidden
+  31 a0 Promote P0 g=1               want NotQualified           got NotQualified
+  32 a0 AddWork P0 eg=1              want OK                     got OK
+  33 replay of an accepted envelope
+  34 a1 AddWork P0 eg=2              want Forbidden              got Forbidden
+  35 a0 Start P0 eg=2                want OK                     got OK
+  36 a2 AddWork P0 eg=2              want Forbidden              got Forbidden
+  37 replay of an accepted envelope
+  38 a0 Complete X0                  want OK                     got OK  [crash BeforeSqliteCommit, resent]
+  39    Advance 3000 ms
+  40    Advance 6003 ms
+  41 a0 Reopen P0 eg=2               want CapabilityExpired      got CapabilityExpired
+  42 a2 Gate kv.expect=PASS          want OK                     got OK
+  43 a0 Abandon P0 eg=2              want CapabilityExpired      got CapabilityExpired
+  44 a0 AddWork P0 eg=2              want CapabilityExpired      got CapabilityExpired
+  45 a1 Revoke a0                    want OK                     got OK
+  46 a2 Reopen P0 eg=2               want Forbidden              got Forbidden
+  47 a0 Create                       want CapabilityRevoked      got CapabilityExpired
+     [DEV-18: CapabilityRevoked or CapabilityExpired, accepted]
+  48 a2 Seal P0 eg=2                 want Forbidden              got Forbidden
+  49 a1 Seal P0 eg=1                 want Forbidden              got Forbidden
+  50 a2 AddWork P0 eg=1              want Forbidden              got Forbidden
+  51 a1 Seal P0 eg=2                 want Forbidden              got Forbidden
+  52 a1 Reopen P0 eg=2               want Forbidden              got Forbidden
+  53    Advance 9999 ms
+  54 a2 Create                       want Forbidden              got Forbidden
+  55 a0 Seal P0 eg=2                 want CapabilityRevoked      got CapabilityExpired
+     [DEV-18: CapabilityRevoked or CapabilityExpired, accepted]
+  56 a0 AddWork P0 eg=2              want CapabilityRevoked      got CapabilityExpired
+     [DEV-18: CapabilityRevoked or CapabilityExpired, accepted]
+  57    Advance 9999 ms
+  58 a2 RevokeGrant a0 G4            want CapabilityRevoked      got CapabilityRevoked
+  59 a1 AddWork P0 eg=2              want Forbidden              got Forbidden
+  60 a1 Promote P0 g=2               want Forbidden              got Forbidden
+  61 a2 Delegate a1/G1 -> p4 ["changepack.*", "execution.start", "execution.cancel", "kv.write", "namespace.read", "object.read", "verification.run", "baseline.create", "grant.issue", "grant.revoke"] d=0 ttl=6001 packs=["P0"] want OK                     got OK
+  62 a2 Reopen P0 eg=2               want Forbidden              got Forbidden
+  63 a0 Delegate a2/G2 -> p3 ["execution.start", "execution.cancel", "kv.write", "object.read", "verification.run", "baseline.create", "evidence.append", "grant.issue", "grant.revoke"] d=1 ttl=15002 want OK                     got OK
+  64 replay of an accepted envelope
+  65 replay of an accepted envelope
+  66 a2 AddWork P0 eg=2              want Forbidden              got Forbidden
+  67 a1 Seal P0 eg=2                 want OK                     got OK
+  68 replay of an accepted envelope
+  69 a1 AddWork P0 eg=2              want InvalidTransition      got InvalidTransition
+  70 a2 Promote P0 g=2               want Forbidden              got Forbidden
+  71 a0 Qualify P0 g=2               want OK                     got OK
+  72 a0 AddWork P0 eg=2              want CapabilityRevoked      got CapabilityExpired

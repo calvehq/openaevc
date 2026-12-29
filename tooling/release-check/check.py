@@ -13,6 +13,8 @@ Checks:
   * extensions see only the extension contract; the Rust SDK depends on no local package
     but `openaevc`;
   * product vocabulary does not leak into protocol code;
+  * test and benchmark code never resolves or changes a home directory, nor names a fixed data
+    root (INV-040; the qualification run's canary HOME checks the behaviour);
   * with --markers: no unfinished-work markers in production sources.
 """
 import json
@@ -61,10 +63,19 @@ SDK = "openaevc-sdk"
 PRODUCTION_ROOTS = ("crates/", "bins/", "extensions/", "sdk/rust/")
 
 VOCAB = re.compile(r"\bdraft\b|pull[ -]request|\bbranch(es)?\b|project sidebar|review screen", re.I)
+# A line asserting that a word is *absent* (a conformance probe for source-control independence,
+# plan §16.5 Scenarios N and O) names it on purpose; it must carry this marker to be skipped.
+VOCAB_PROBE = "release-check: vocabulary probe"
 MARKERS = re.compile(
     r"\bTODO\b|\bFIXME\b|unimplemented!\s*\(|todo!\s*\(|panic!\(\s*\"not implemented|\bplaceholder\b|\bstub\b",
     re.I,
 )
+# INV-040: test code may read HOME to find tools or redact paths, never redirect it or use a
+# fixed location under it (or a system data root) as a place to write.
+TEST_HOME_FORBIDDEN = re.compile(
+    r"home_dir\s*\(|set_var\(\s*\"(HOME|USERPROFILE)\"|\.join\(\s*\"\.openaevc\"|\"/var/lib/openaevc|\"~/"
+)
+TEST_ROOTS = ("crates/", "bins/", "examples/", "tooling/", "sdk/rust/")
 CRATE_PATH = re.compile(r"(?<![$\w])crate::(\w+)")
 CRATE_GROUP = re.compile(r"(?<![$\w])crate::\{")
 SUPER_CHAIN = re.compile(r"(?<![\w:])((?:super::)+)(\w+)")
@@ -228,10 +239,25 @@ def text_violations(src, path, markers=True):
     body = strip_test_modules(src)
     out = []
     for no, line in enumerate(body.splitlines(), 1):
-        if VOCAB.search(line):
+        if VOCAB.search(line) and VOCAB_PROBE not in line:
             out.append(f"{path}:{no}: product vocabulary: {line.strip()}")
         if markers and MARKERS.search(line):
             out.append(f"{path}:{no}: unfinished-work marker: {line.strip()}")
+    return out
+
+
+def test_home_violations():
+    out = []
+    for root in TEST_ROOTS:
+        for f in sorted((ROOT / root).glob("**/*.rs")):
+            rel = f.relative_to(ROOT).as_posix()
+            if "/target/" in rel or not any(
+                part in rel for part in ("/tests/", "/benches/", "openaevc-testkit/src/", "openaevc-conformance/src/")
+            ):
+                continue
+            for n, line in enumerate(f.read_text().splitlines(), 1):
+                if TEST_HOME_FORBIDDEN.search(line):
+                    out.append(f"{rel}:{n}: INV-040: test code must not use the home directory or a fixed data root: {line.strip()}")
     return out
 
 
@@ -243,6 +269,7 @@ def main(argv):
     problems = dependency_violations(meta)
     problems += module_violations(crate_edges(), crate["features"])
     problems += protocol_violations()
+    problems += test_home_violations()
     for f in sorted((ROOT / "extensions").glob("**/src/**/*.rs")):
         problems += extension_source_violations(f.relative_to(ROOT), f.read_text())
     for root in PRODUCTION_ROOTS:

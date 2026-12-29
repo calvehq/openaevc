@@ -35,6 +35,7 @@ pub fn check(path: &Path) -> Report {
     let ep = Entrypoint {
         program: path.clone(),
         args: vec![],
+        pinned: None,
     };
     let limits = HostLimits::default();
     let mut outcomes = Vec::new();
@@ -49,16 +50,18 @@ pub fn check(path: &Path) -> Report {
     };
 
     let start = Instant::now();
-    let hs = host::handshake(&ep, &limits);
+    let (hs, timings) = host::handshake_timed(&ep, &limits);
     let manifest = match &hs {
         Ok((m, _)) => Some(m.clone()),
         Err(_) => None,
     };
+    // Phase timings on failure: evidence for the deadline flake.
     record(
         "extension.handshake",
         &["AEVC-EXT-0002"],
         start,
-        hs.map(drop).map_err(|e| format!("handshake failed: {e:?}")),
+        hs.map(drop)
+            .map_err(|e| format!("handshake failed: {e:?} [{timings}]")),
     );
 
     let start = Instant::now();
@@ -119,6 +122,7 @@ pub fn check(path: &Path) -> Report {
                 candidate: Digest::ZERO,
                 effects: vec![],
                 evidence: vec![],
+                remediation_subject: None,
             };
             match host::invoke(&ep, &limits, m, op, vec![], &mut DenyAll) {
                 Err(HostError::Extension(_)) => Ok(()),

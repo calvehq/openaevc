@@ -1,0 +1,15 @@
+{
+  "description": "content byte i = (i * 7 + 3) mod 256; chunks are blob objects (media type application/octet-stream) and the manifest is a blob_manifest, all with created_seq 0",
+  "namespace": "ns_agf47zliafyapaaaaaaaaaaaae",
+  "creator": "pri_agf47zliajyapaaaaaaaaaaaai",
+  "total_length": 131075,
+  "chunk_size": 65536,
+  "media_type": "application/x-golden",
+  "chunks": [
+    "sha256:8784a2d5fb718d9301db8cfdf726d8fb7afa3ddfeabc9ce90bebd88754d4f520",
+    "sha256:8784a2d5fb718d9301db8cfdf726d8fb7afa3ddfeabc9ce90bebd88754d4f520",
+    "sha256:21345c007d513d0fbcccb90488427d71d08b95545c1164fc2c0eb79e4449c806"
+  ],
+  "content_digest": "sha256:320ada9fd8aec4159eaad27d45fb6c3b581697d42a302c15b520b03f80faa579",
+  "manifest": "sha256:1fc897fafe9ae295a0b45d59c7aa3d1c0a18097dd12ea33845f03c1fcab91b6f"
+}

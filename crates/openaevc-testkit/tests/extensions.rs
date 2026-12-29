@@ -28,6 +28,8 @@ fn register(
         entrypoint: entry.into(),
         artifact_digest: digest,
         approved_host_capabilities: vec![HostCapability::ResourceRead],
+        legacy_external_apply: false,
+        approve_unconfined: true,
     })
 }
 
@@ -179,6 +181,7 @@ fn fixture(ext: &Extensions, mode: &str) -> (Entrypoint, ExtensionManifest) {
     let ep = Entrypoint {
         program: ext.path(&format!("conformance-fixture-{mode}")),
         args: vec![],
+        pinned: None,
     };
     let (manifest, _) = host::handshake(&ep, &HostLimits::default()).unwrap();
     (ep, manifest)
@@ -193,6 +196,7 @@ fn verify_op(mode: &str) -> Operation {
         candidate: Digest::ZERO,
         effects: vec![],
         evidence: vec![],
+        remediation_subject: None,
     }
 }
 

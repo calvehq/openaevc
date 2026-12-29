@@ -339,3 +339,90 @@ async fn graceful_shutdown_stops_accepting() {
         .unwrap();
     assert!(c.info().await.is_err());
 }
+
+/// MA-39: clients disconnect part-way through streaming a large evidence object (an 8 MiB blob
+/// to `PUT /v1/objects/{digest}`, a signed envelope and a body cut off after 1 MiB). Twenty such
+/// disconnects at once leave nothing authoritative: the object is absent, the journal is
+/// unchanged, and the server keeps serving; the same upload sent whole then commits. Private
+/// staging of chunked uploads (never authoritative before `FinalizeUpload`, quota-bounded and
+/// swept on expiry) is covered by `staging.rs`.
+#[tokio::test(flavor = "multi_thread")]
+async fn ma_39_a_client_disconnecting_mid_stream_leaves_nothing_authoritative() {
+    use tokio::io::AsyncWriteExt;
+    let h = Harness::new();
+    let root = Identity::generate();
+    let ns = h.create_namespace(&root);
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap().to_string();
+    let (stop, rx) = watch::channel(false);
+    let app = server::router(
+        h.rt.clone(),
+        ServerConfig {
+            max_request_bytes: 16 << 20,
+            ..ServerConfig::default()
+        },
+        Arc::new(Health::ready()),
+    );
+    tokio::spawn(server::serve(Listener::Tcp(l), app, rx));
+    let data: Vec<u8> = (0..8usize << 20).map(|i| (i % 251) as u8).collect();
+    let bytes = openaevc::canonical::to_canonical(&ObjectEnvelope {
+        kind: ObjectKind::Blob,
+        protocol_version: openaevc::protocol::PROTOCOL_0_1,
+        namespace: ns,
+        id: None,
+        created_seq: 1,
+        creator: root.id(),
+        body: serde_json::json!({"media_type": "application/octet-stream", "data": b64::encode(&data)}),
+        signatures: vec![],
+    })
+    .unwrap();
+    let digest = openaevc::crypto::sha256(&bytes);
+    let env = h
+        .client(&root, ns)
+        .command_envelope(Command::PutImmutableObject {
+            digest,
+            bytes: vec![],
+        });
+    let header = b64::encode(&openaevc::canonical::to_canonical(&env).unwrap());
+    let journal = h.events(&root, ns).len();
+    let cut = |bytes: Vec<u8>, header: String, addr: String| async move {
+        let mut s = tokio::net::TcpStream::connect(&addr).await.unwrap();
+        let head = format!(
+            "PUT /v1/objects/{digest} HTTP/1.1\r\nhost: localhost\r\ncontent-type: application/cbor\r\n\
+             openaevc-envelope: {header}\r\ncontent-length: {}\r\n\r\n",
+            bytes.len()
+        );
+        s.write_all(head.as_bytes()).await.unwrap();
+        s.write_all(&bytes[..1 << 20]).await.unwrap();
+        // Gone: no more body, no read of the response.
+        drop(s);
+    };
+    let cuts: Vec<_> = (0..20)
+        .map(|_| tokio::spawn(cut(bytes.clone(), header.clone(), addr.clone())))
+        .collect();
+    for c in cuts {
+        c.await.unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let client = HttpClient::new(Endpoint::Tcp(addr.clone()));
+    assert!(client.info().await.is_ok(), "server still serving");
+    let has = h
+        .client(&root, ns)
+        .query(Query::HasObject {
+            digests: vec![digest],
+        })
+        .unwrap();
+    assert_eq!(has[digest.to_string()], false, "no partial object");
+    assert_eq!(h.events(&root, ns).len(), journal, "nothing journaled");
+    // The same envelope, sent whole, commits once.
+    let r = client.put_object(&env, bytes.clone()).await.unwrap();
+    assert_eq!(r.result.digest, Some(digest));
+    let has = h
+        .client(&root, ns)
+        .query(Query::HasObject {
+            digests: vec![digest],
+        })
+        .unwrap();
+    assert_eq!(has[digest.to_string()], true);
+    drop(stop);
+}

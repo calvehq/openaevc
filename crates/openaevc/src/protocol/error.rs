@@ -69,6 +69,9 @@ error_codes! {
     ProtocolVersionUnsupported => "PROTOCOL_VERSION_UNSUPPORTED", Request, false;
     StorageIntegrityError => "STORAGE_INTEGRITY_ERROR", Integrity, false;
     RecoveryRequired => "RECOVERY_REQUIRED", Internal, false;
+    ResourceLimit => "RESOURCE_LIMIT", Request, true;
+    SandboxUnavailable => "SANDBOX_UNAVAILABLE", Extension, false;
+    ContentMissing => "CONTENT_MISSING", Request, true;
     Internal => "INTERNAL", Internal, true;
 }
 
@@ -133,6 +136,10 @@ pub struct ProtocolError {
     /// For `DEPENDENCY_CYCLE`: the minimal cycle, first node repeated at the end.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cycle: Vec<String>,
+    /// The runtime cannot tell whether the request's effects were committed (e.g. a replay of a
+    /// request ID older than the retention horizon). Never retry automatically (v0.2).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outcome_unknown: bool,
 }
 
 impl ProtocolError {
@@ -149,7 +156,15 @@ impl ProtocolError {
             transition: None,
             extension_error: None,
             cycle: Vec::new(),
+            outcome_unknown: false,
         }
+    }
+
+    /// Marks the outcome of the request as unknown, which also makes it non-retryable.
+    pub fn with_outcome_unknown(mut self) -> Self {
+        self.outcome_unknown = true;
+        self.retryable = false;
+        self
     }
 
     pub fn with_object(mut self, id: impl ToString) -> Self {
@@ -224,7 +239,7 @@ mod tests {
         let json = serde_json::to_string(&ErrorCode::StaleGeneration).unwrap();
         assert_eq!(json, "\"STALE_GENERATION\"");
         assert_eq!(ErrorCode::StaleGeneration.as_str(), "STALE_GENERATION");
-        assert_eq!(ErrorCode::ALL.len(), 30);
+        assert_eq!(ErrorCode::ALL.len(), 33);
     }
 
     #[test]

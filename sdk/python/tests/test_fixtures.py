@@ -30,6 +30,24 @@ class Canonical(unittest.TestCase):
             with self.assertRaises(CanonicalError, msg=c["name"]):
                 encode(c["json"])
 
+    def test_differential_corpus(self):
+        """Plan §16.3 / T-02: agree with the Rust codec on the seeded differential corpus."""
+        f = load("canonical/differential.json")
+        self.assertGreaterEqual(len(f["values"]), 300)
+        self.assertGreaterEqual(len(f["decode"]), 1200)
+        for i, c in enumerate(f["values"]):
+            b = encode(c["json"])
+            self.assertEqual(b.hex(), c["cbor_hex"], f"values[{i}]")
+            self.assertEqual(decode(b), c["json"], f"values[{i}]")
+        for i, c in enumerate(f["decode"]):
+            b = bytes.fromhex(c["cbor_hex"])
+            if c["valid"]:
+                self.assertEqual(decode(b), c["json"], f"decode[{i}] {c['op']}")
+                self.assertEqual(encode(c["json"]).hex(), c["cbor_hex"], f"decode[{i}] {c['op']}")
+            else:
+                with self.assertRaises(CanonicalError, msg=f"decode[{i}] {c['op']} must be rejected"):
+                    decode(b)
+
     def test_objects(self):
         for c in load("canonical/objects.json")["valid"]:
             b = bytes.fromhex(c["cbor_hex"])

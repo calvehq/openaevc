@@ -1,0 +1,26 @@
+seed 0x5eed0009
+step 22: Abandon P1 eg=2: model expects OK, runtime answered StaleGeneration: pack cpk_agkb6kl4ab6qbo3ldchnhf3mpq is at generation 1
+
+   0 a2 Create                       want OK                     got OK  [crash BeforeSqliteCommit at commit 0, resent]
+   1 a2 Reopen P0 eg=2               want StaleGeneration        got StaleGeneration
+   2 a0 Promote P0 g=1               want NotQualified           got NotQualified
+   3 a0 Qualify P0 g=2               want InvalidTransition      got InvalidTransition
+   4 a2 Abandon P0 eg=1              want OK                     got OK
+   5 a2 Create                       want OK                     got OK
+   6 a0 Promote P1 g=1               want NotQualified           got NotQualified
+   7 a1 Seal P0 eg=1                 want InvalidTransition      got InvalidTransition
+   8 a1 Quarantine P1                want OK                     got OK
+   9 a2 AddWork P1 eg=1              want Quarantined            got Quarantined
+  10    Advance 6003 ms
+  11 a0 AddWork P0 eg=2              want InvalidTransition      got InvalidTransition
+  12 a1 AddWork P1 eg=1              want Quarantined            got Quarantined
+  13 a2 Revoke a0                    want OK                     got OK
+  14    Advance 3000 ms
+  15 a1 Qualify P1 g=1               want Quarantined            got Quarantined
+  16 a0 Qualify P1 g=2               want CapabilityRevoked      got CapabilityRevoked
+  17 a1 Gate kv.expect=PASS          want OK                     got OK
+  18 a0 Seal P0 eg=1                 want CapabilityRevoked      got CapabilityRevoked
+  19 a1 Reopen P0 eg=1               want InvalidTransition      got InvalidTransition
+  20 a0 Seal P1 eg=1                 want CapabilityRevoked      got CapabilityRevoked
+  21 a0 AddWork P0 eg=1              want CapabilityRevoked      got CapabilityRevoked
+  22 a1 Abandon P1 eg=2              want OK                     got StaleGeneration

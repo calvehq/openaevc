@@ -62,6 +62,42 @@ pub fn closure<N: Ord + Clone>(edges: &[(N, N)], start: &N, reverse: bool) -> Ve
     seen.into_iter().collect()
 }
 
+/// [`closure`] limited to `max_depth` edges from `start` and `max_nodes` nodes, breadth-first so
+/// the nearest nodes are kept. `true` when anything was cut off (plan §10.2 truncation marker).
+pub fn closure_bounded<N: Ord + Clone>(
+    edges: &[(N, N)],
+    start: &N,
+    reverse: bool,
+    max_depth: usize,
+    max_nodes: usize,
+) -> (Vec<N>, bool) {
+    let adj = adjacency(edges, reverse);
+    let mut seen = BTreeSet::new();
+    let mut frontier = vec![start.clone()];
+    let mut truncated = false;
+    for depth in 0.. {
+        if frontier.is_empty() {
+            break;
+        }
+        let mut next_frontier = vec![];
+        for n in &frontier {
+            for next in adj.get(n).into_iter().flatten() {
+                if next == start || seen.contains(next) {
+                    continue;
+                }
+                if depth >= max_depth || seen.len() >= max_nodes {
+                    truncated = true;
+                    continue;
+                }
+                seen.insert(next.clone());
+                next_frontier.push(next.clone());
+            }
+        }
+        frontier = next_frontier;
+    }
+    (seen.into_iter().collect(), truncated)
+}
+
 /// Deterministic topological order where an edge `(a, b)` means "a comes after b". Ties are
 /// broken by node order. On a cycle, returns one cycle `[x, ..., x]` as the error.
 pub fn topo_order<N: Ord + Clone>(nodes: &[N], edges: &[(N, N)]) -> Result<Vec<N>, Vec<N>> {
@@ -121,6 +157,22 @@ pub fn topo_order<N: Ord + Clone>(nodes: &[N], edges: &[(N, N)]) -> Result<Vec<N
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounded_closure_marks_truncation_and_keeps_the_nearest() {
+        // a <- b <- c <- d (each waits on the previous), plus a cycle d <- a.
+        let e = vec![("b", "a"), ("c", "b"), ("d", "c"), ("a", "d")];
+        assert_eq!(
+            closure_bounded(&e, &"a", true, 10, 10),
+            (vec!["b", "c", "d"], false)
+        );
+        assert_eq!(closure_bounded(&e, &"a", true, 1, 10), (vec!["b"], true));
+        assert_eq!(
+            closure_bounded(&e, &"a", true, 10, 2),
+            (vec!["b", "c"], true)
+        );
+        assert_eq!(closure(&e, &"a", true), vec!["b", "c", "d"]);
+    }
 
     fn g(edges: &[(u32, u32)]) -> Vec<(u32, u32)> {
         edges.to_vec()

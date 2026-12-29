@@ -1,0 +1,22 @@
+seed 0x5eed003d
+step 18: Submit X1 b=Some("1"): model expects OK, runtime answered ExtensionFailed: extension did not start (send hello) within its startup budget
+
+   0 a2 Create                       want OK                     got OK
+   1 a0 AddWork P0 eg=2              want StaleGeneration        got StaleGeneration
+   2 a2 Promote P0 g=1               want NotQualified           got NotQualified
+   3 a1 AddWork P0 eg=1              want OK                     got OK
+   4 a0 Promote P0 g=2               want NotQualified           got NotQualified
+   5 a1 Start P0 eg=2                want OK                     got OK
+   6 a1 Submit X0 b=Some("1")        want OK                     got OK
+   7 a1 Cancel X0                    want OK                     got OK
+   8 a1 Abandon P0 eg=2              want OK                     got OK
+   9 a3 Create                       want OK                     got OK
+  10 a1 Reopen P0 eg=2               want InvalidTransition      got InvalidTransition
+  11 a3 Qualify P1 g=2               want InvalidTransition      got InvalidTransition
+  12 a2 AddWork P0 eg=2              want InvalidTransition      got InvalidTransition
+  13 a2 Create                       want OK                     got OK
+  14 a2 AddWork P2 eg=1              want OK                     got OK
+  15 a2 Start P2 eg=2                want OK                     got OK
+  16 a3 Promote P1 g=1               want NotQualified           got NotQualified
+  17 a3 Qualify P0 g=2               want InvalidTransition      got InvalidTransition
+  18 a2 Submit X1 b=Some("1")        want OK                     got ExtensionFailed

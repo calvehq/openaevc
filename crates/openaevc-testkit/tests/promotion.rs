@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use openaevc::core::FixedClock;
 use openaevc::protocol::*;
-use openaevc::store::{AggregatePut, MemoryStore, Store, WriteBatch};
+use openaevc::store::{MemoryStore, SqliteOptions, SqliteStore, Store};
 use openaevc::verification::PackResults;
 use openaevc_testkit::*;
 use serde_json::{json, Value};
@@ -109,6 +109,7 @@ fn scenario_a_minimal_trusted_change() {
         Command::ReopenChangePack {
             pack,
             expected_generation: p.generation,
+            baseline_context: None,
         },
         Command::AddWorkUnit {
             pack,
@@ -144,10 +145,66 @@ fn scenario_a_minimal_trusted_change() {
         .any(|e| e["kind"] == "changepack.promoted"));
 }
 
+/// Writes an aggregate out of band (test fault injection; never through `Store::commit`).
+type Tamper<'a> = &'a dyn Fn(&str, &str, Value);
+
+/// v0.1.2 regression (#39). The assertions are 0.1.2's; only the fixture write changed: 0.1.2
+/// committed an aggregate-only batch, which v0.2 refuses (INV-057), so the oversized stored
+/// result is injected with the store's test-only tamper hook.
 #[test]
 fn stored_result_limit_refusal_preserves_accepted_history() {
-    let ext = Extensions::install();
     let store = Arc::new(MemoryStore::new());
+    let s = store.clone();
+    stored_result_limit_case(store, &move |kind, key, body| {
+        s.tamper_aggregate_for_tests(kind, key, Some(body)).unwrap()
+    });
+}
+
+/// The same regression on the SQLite store.
+#[test]
+fn stored_result_limit_refusal_preserves_accepted_history_sqlite() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(SqliteStore::open(dir.path(), SqliteOptions::create()).unwrap());
+    let s = store.clone();
+    stored_result_limit_case(store, &move |kind, key, body| {
+        s.tamper_aggregate_for_tests(kind, key, Some(body)).unwrap()
+    });
+}
+
+/// The 0.1.2 fixture write (an aggregate-only batch) stays refused on both stores: the test hook
+/// above is the only way around INV-057, and `Store::commit` is unchanged.
+#[test]
+fn aggregate_only_commit_stays_refused() {
+    use openaevc::store::{AggregatePut, WriteBatch};
+    let dir = tempfile::tempdir().unwrap();
+    let stores: [Arc<dyn Store>; 2] = [
+        Arc::new(MemoryStore::new()),
+        Arc::new(SqliteStore::open(dir.path(), SqliteOptions::create()).unwrap()),
+    ];
+    for store in stores {
+        let e = store
+            .commit(WriteBatch {
+                aggregates: vec![AggregatePut {
+                    kind: "pack_results".into(),
+                    key: "ns/pack".into(),
+                    expected_version: 0,
+                    body: json!({}),
+                }],
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(e
+            .message
+            .contains("aggregate writes without a journal event"));
+        assert!(store
+            .get_aggregate("pack_results", "ns/pack")
+            .unwrap()
+            .is_none());
+    }
+}
+
+fn stored_result_limit_case(store: Arc<dyn Store>, tamper: Tamper<'_>) {
+    let ext = Extensions::install();
     let h = Harness::build(store.clone(), FixedClock::new(EPOCH_2025), |config| {
         config.extension_dirs = vec![ext.dir.path().to_path_buf()];
     });
@@ -169,24 +226,15 @@ fn stored_result_limit_refusal_preserves_accepted_history() {
     let before = h.pack(&root, ns, pack);
     assert_eq!(before.state, PackState::Qualified);
 
-    // Exercise the oversized stored-result boundary in a disposable in-memory projection.
+    // A result stored before the limits were enforced: written out of band, because every
+    // journaled write must match its event's declared state delta (INV-057).
     let key = format!("{ns}/{pack}");
     let record = store.get_aggregate("pack_results", &key).unwrap().unwrap();
     let mut results: PackResults = record.decode().unwrap();
     results.evaluations[0].facts = (0..1025)
         .map(|i| (format!("{KV}.fixture{i}"), FactValue::Bool(true)))
         .collect();
-    store
-        .commit(WriteBatch {
-            aggregates: vec![AggregatePut {
-                kind: "pack_results".into(),
-                key: key.clone(),
-                expected_version: record.version,
-                body: serde_json::to_value(results).unwrap(),
-            }],
-            ..Default::default()
-        })
-        .unwrap();
+    tamper("pack_results", &key, serde_json::to_value(results).unwrap());
 
     let stored_results = store.get_aggregate("pack_results", &key).unwrap();
     let c = h.client(&root, ns);

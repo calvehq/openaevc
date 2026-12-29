@@ -62,13 +62,15 @@ impl<T: Serialize + serde::de::DeserializeOwned> SignedRequest<T> {
     }
 
     /// From a received JSON-model value (transport callers).
-    pub fn from_value(v: serde_json::Value) -> Result<Self, ProtocolError> {
+    pub fn from_value(mut v: serde_json::Value) -> Result<Self, ProtocolError> {
         let digest = crate::crypto::sha256(&crate::canonical::encode(&v)?);
-        let mut unsigned = v.clone();
-        if let Some(m) = unsigned.as_object_mut() {
-            m.remove("signature");
+        // Without cloning the envelope (its body may hold megabytes of object bytes): take the
+        // signature out for the signed bytes, then put it back for parsing.
+        let signature = v.as_object_mut().and_then(|m| m.remove("signature"));
+        let signing_bytes = crate::canonical::encode(&v)?;
+        if let (Some(s), Some(m)) = (signature, v.as_object_mut()) {
+            m.insert("signature".into(), s);
         }
-        let signing_bytes = crate::canonical::encode(&unsigned)?;
         let envelope: Envelope<T> = serde_json::from_value(v)
             .map_err(|e| err::invalid(format!("invalid request envelope: {e}")))?;
         Ok(SignedRequest {

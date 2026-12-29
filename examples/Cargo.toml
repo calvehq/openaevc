@@ -17,6 +17,10 @@ path = "src/lib.rs"
 name = "openaevc-example-counter-extension"
 path = "custom-extension-rust/main.rs"
 
+[[bin]]
+name = "openaevc-example-inventory-ledger"
+path = "inventory-ledger/main.rs"
+
 [[example]]
 name = "embedded-runtime"
 path = "embedded-runtime/main.rs"

@@ -38,6 +38,39 @@ enum Cmd {
     VerifyObject { file: PathBuf },
     /// Verify a data root's journals, objects and indexes (the daemon must be stopped).
     VerifyJournal { data_root: PathBuf },
+    /// Verify every aggregate row of a data root against the journal's state deltas
+    /// (AEVC-REC-0005). Read-only; prints `{namespace, kind, key, problem}` lines, no values.
+    VerifyState { data_root: PathBuf },
+    /// Derived pack-status index (ADR 0030) of every Namespace of a data root: `status`,
+    /// `verify` (against the authoritative packs), `rebuild` or `drop`. The daemon must be
+    /// stopped. Indexes are disposable; authoritative state is never touched.
+    Index { action: String, data_root: PathBuf },
+    /// Registrations stored before v0.2 under the runtime-reserved `aevc.` prefix (plan §13.5,
+    /// AEVC-EXT-0019): status, reserved names and dependent unpromoted packs. Read-only and
+    /// bounded; the daemon must be stopped.
+    ReservedPrefixReport {
+        data_root: PathBuf,
+        #[arg(long, default_value_t = 100)]
+        limit: usize,
+    },
+    /// Replay one recorded contract-0.2 `apply_effect` against its host-call transcript (plan
+    /// §5.3.1, AEVC-EXT-0013): prints `match`, or fails with `nondeterministic: <why>`. Read-only;
+    /// the daemon must be stopped. A native artifact runs unconfined on this host and needs
+    /// `--approve-unconfined`; the artifact must hash to the pinned digest.
+    ReplayEffect {
+        data_root: PathBuf,
+        #[arg(long)]
+        namespace: String,
+        #[arg(long)]
+        pack: String,
+        #[arg(long)]
+        effect: String,
+        /// Artifact to run instead of the registered path.
+        #[arg(long)]
+        program: Option<PathBuf>,
+        #[arg(long)]
+        approve_unconfined: bool,
+    },
     /// Print the JSON Schema of a protocol type (`list` for all names).
     Schema { name: String },
     /// Query a daemon's supported versions: `host:port` or `unix:/path`.
@@ -134,6 +167,112 @@ fn run(cmd: Cmd) -> Result<(), String> {
                 "ok: {} namespace(s), {} event(s), {} object(s)",
                 report.namespaces, report.events, report.objects
             );
+        }
+        Cmd::ReservedPrefixReport { data_root, limit } => {
+            let store =
+                SqliteStore::open(&data_root, SqliteOptions::default()).map_err(|e| e.message)?;
+            let r = openaevc::runtime::reserved::reserved_prefix_report(&store, limit.max(1))
+                .map_err(|e| e.message)?;
+            println!("{r}");
+        }
+        Cmd::VerifyState { data_root } => {
+            let store =
+                SqliteStore::open(&data_root, SqliteOptions::default()).map_err(|e| e.message)?;
+            let mut problems = 0usize;
+            let mut unverified = 0usize;
+            for ns in store.namespaces().map_err(|e| e.message)? {
+                if !openaevc::store::has_genesis(&store, &ns).map_err(|e| e.message)? {
+                    unverified += 1;
+                    println!(
+                        "{}",
+                        serde_json::json!({"namespace": ns, "status": "unverified", "reason": "no genesis: created before v0.2 and not migrated (openaevc-migrate genesis)"})
+                    );
+                    continue;
+                }
+                for p in openaevc::store::verify_state(&store, &ns).map_err(|e| e.message)? {
+                    problems += 1;
+                    if problems <= 1000 {
+                        println!(
+                            "{}",
+                            serde_json::json!({"namespace": ns, "kind": p.kind, "key": p.key, "problem": format!("{:?}", p.problem).to_lowercase()})
+                        );
+                    }
+                }
+            }
+            if problems > 0 {
+                return Err(format!(
+                    "{problems} aggregate row(s) do not match the journal"
+                ));
+            }
+            if unverified > 0 {
+                return Err(format!(
+                    "{unverified} namespace(s) unverified (no genesis); the others match the journal"
+                ));
+            }
+            println!("ok: aggregate state matches the journal");
+        }
+        Cmd::Index { action, data_root } => {
+            let store =
+                SqliteStore::open(&data_root, SqliteOptions::default()).map_err(|e| e.message)?;
+            let mut problems = 0usize;
+            for ns in store.namespaces().map_err(|e| e.message)? {
+                match action.as_str() {
+                    "status" => println!(
+                        "{}",
+                        openaevc::runtime::index_status(&store, &ns).map_err(|e| e.message)?
+                    ),
+                    "verify" => {
+                        for p in
+                            openaevc::runtime::index_verify(&store, &ns).map_err(|e| e.message)?
+                        {
+                            problems += 1;
+                            println!("{}", serde_json::json!({"namespace": ns, "problem": p}));
+                        }
+                    }
+                    "rebuild" => {
+                        openaevc::runtime::index_rebuild(&store, &ns).map_err(|e| e.message)?
+                    }
+                    "drop" => openaevc::runtime::index_drop(&store, &ns).map_err(|e| e.message)?,
+                    other => {
+                        return Err(format!(
+                            "unknown index action {other:?} (status, verify, rebuild, drop)"
+                        ))
+                    }
+                }
+            }
+            if problems > 0 {
+                return Err(format!("{problems} index problem(s)"));
+            }
+            if action != "status" {
+                println!("ok: index {action}");
+            }
+        }
+        Cmd::ReplayEffect {
+            data_root,
+            namespace,
+            pack,
+            effect,
+            program,
+            approve_unconfined,
+        } => {
+            let parse = |what: &str, s: &str| format!("invalid {what} {s:?}");
+            let ns = namespace
+                .parse()
+                .map_err(|_| parse("namespace", &namespace))?;
+            let pack = pack.parse().map_err(|_| parse("pack", &pack))?;
+            let effect = effect.parse().map_err(|_| parse("effect", &effect))?;
+            let store =
+                SqliteStore::open(&data_root, SqliteOptions::default()).map_err(|e| e.message)?;
+            openaevc::runtime::replay::replay_effect(
+                &store,
+                &ns,
+                pack,
+                effect,
+                program.as_deref(),
+                approve_unconfined,
+            )
+            .map_err(|e| e.message)??;
+            println!("match: the replay reproduces the recorded outcome");
         }
         Cmd::Schema { name } => {
             let schema: Value = serde_json::from_str(SCHEMA).map_err(|e| e.to_string())?;

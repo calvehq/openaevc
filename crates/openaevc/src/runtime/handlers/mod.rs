@@ -10,6 +10,7 @@ mod graph;
 mod namespace;
 pub(crate) mod packs;
 mod promotion;
+pub(crate) mod staging;
 pub(crate) use execution::expire_leases;
 pub(crate) use graph::{all_packs, edges, owner, wait_edges, work_status};
 
@@ -104,7 +105,8 @@ pub(crate) fn dispatch(tx: &mut Tx<'_>, ctx: &Ctx, cmd: Command) -> Result<Comma
         ReopenChangePack {
             pack,
             expected_generation,
-        } => packs::reopen(tx, ctx, pack, expected_generation),
+            baseline_context,
+        } => packs::reopen(tx, ctx, pack, expected_generation, baseline_context),
         AbandonChangePack {
             pack,
             expected_generation,
@@ -116,12 +118,16 @@ pub(crate) fn dispatch(tx: &mut Tx<'_>, ctx: &Ctx, cmd: Command) -> Result<Comma
             entrypoint,
             artifact_digest,
             approved_host_capabilities,
+            legacy_external_apply,
+            approve_unconfined,
         } => extensions::register(
             tx,
             ctx,
             entrypoint,
             artifact_digest,
             approved_host_capabilities,
+            legacy_external_apply,
+            approve_unconfined,
         ),
         UnregisterExtension { extension } => extensions::unregister(tx, ctx, extension),
         RegisterProvider { provider } => extensions::register_provider(tx, ctx, provider),
@@ -139,7 +145,8 @@ pub(crate) fn dispatch(tx: &mut Tx<'_>, ctx: &Ctx, cmd: Command) -> Result<Comma
             execution: e,
             lease,
             effect,
-        } => execution::submit_effect(tx, ctx, e, lease, effect),
+            idempotency_key,
+        } => execution::submit_effect(tx, ctx, e, lease, effect, idempotency_key),
         AppendObservation {
             execution: e,
             lease,
@@ -148,6 +155,7 @@ pub(crate) fn dispatch(tx: &mut Tx<'_>, ctx: &Ctx, cmd: Command) -> Result<Comma
             blob,
             related_resources,
             related_effects,
+            blob_ref,
         } => execution::append_observation(
             tx,
             ctx,
@@ -158,6 +166,7 @@ pub(crate) fn dispatch(tx: &mut Tx<'_>, ctx: &Ctx, cmd: Command) -> Result<Comma
             blob,
             related_resources,
             related_effects,
+            blob_ref,
         ),
         CompleteExecution {
             execution: e,
@@ -177,8 +186,21 @@ pub(crate) fn dispatch(tx: &mut Tx<'_>, ctx: &Ctx, cmd: Command) -> Result<Comma
             schema,
             sources,
             extension,
+            payload_ref,
         } => evidence::register_evidence(
-            tx, ctx, pack, generation, candidate, kind, payload, schema, sources, extension,
+            tx,
+            ctx,
+            evidence::Registration {
+                pack,
+                generation,
+                candidate,
+                kind,
+                payload,
+                payload_ref,
+                schema,
+                sources,
+                extension,
+            },
         ),
         RunVerification {
             pack,
@@ -186,7 +208,8 @@ pub(crate) fn dispatch(tx: &mut Tx<'_>, ctx: &Ctx, cmd: Command) -> Result<Comma
             verifier,
             config,
             evidence: e,
-        } => evidence::run_verification(tx, ctx, pack, generation, verifier, config, e),
+            rerun_of,
+        } => evidence::run_verification(tx, ctx, pack, generation, verifier, config, e, rerun_of),
         RunEvaluation {
             pack,
             generation,
@@ -204,5 +227,14 @@ pub(crate) fn dispatch(tx: &mut Tx<'_>, ctx: &Ctx, cmd: Command) -> Result<Comma
             metadata,
         } => baseline::create(tx, ctx, members, e, policies, metadata),
         PutImmutableObject { digest, bytes } => exchange::put(tx, ctx, digest, bytes),
+        PutImmutableObjects { objects } => exchange::put_batch(tx, ctx, objects),
+        BeginUpload { manifest } => staging::begin(tx, ctx, manifest),
+        PutStagedChunk {
+            manifest,
+            index,
+            bytes,
+        } => staging::put_chunk(tx, ctx, manifest, index, bytes),
+        FinalizeUpload { manifest } => staging::finalize(tx, ctx, manifest),
+        AbortUpload { manifest } => staging::abort(tx, ctx, manifest),
     }
 }

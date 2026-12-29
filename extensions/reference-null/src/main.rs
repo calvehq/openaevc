@@ -45,6 +45,9 @@ impl Extension for Null {
                 command: "openaevc-ext-reference-null".into(),
                 args: vec![],
             },
+            fact_namespace: None,
+            operations: vec![],
+            verifier_traits: Default::default(),
         }
     }
 
@@ -70,6 +73,7 @@ impl Extension for Null {
                     status: VerificationStatus::Pass,
                     findings: vec![],
                     facts: Default::default(),
+                    remediation_subject_digest: None,
                 })
             }
             other => Err(WireError::new(

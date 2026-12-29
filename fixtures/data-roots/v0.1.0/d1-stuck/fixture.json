@@ -1,0 +1,18 @@
+{
+  "written_by": "openaevc 0.1.0 (5720d3e), rusqlite 0.37",
+  "clock_unix_nanos": 1735689600000000000,
+  "namespace": "ns_agkb6kl4ab6o3j2ejrkejhthgm",
+  "owner_seed": "4444444444444444444444444444444444444444444444444444444444444444",
+  "owner": "pri_agkb6kl4ab6i3nbjxlo7vouk5a",
+  "kv_digest": "sha256:4908a5a8e981b333f4384feb6c112c92660bf757686c5f8ff2413343b58cf09f",
+  "pack": "cpk_agkb6kl4ab7wxmsdwstwzgblmq",
+  "effect_generation": 2,
+  "pack_generation": 3,
+  "pack_state": "QUALIFIED",
+  "candidate": "sha256:3d98dfe6d19b4d74ca6fbfabebbe47a68a2b21f1f170932ec0950fefcb749dbd",
+  "qualification": "QUALIFIED",
+  "v010_promote_error": {
+    "code": "NOT_QUALIFIED",
+    "message": "candidate contains effects without complete provenance for this generation"
+  }
+}

@@ -17,7 +17,7 @@ use serde_json::json;
 use super::{evidence, packs};
 use crate::runtime::records;
 use crate::runtime::tx::Tx;
-use crate::runtime::{authz, Ctx, Result};
+use crate::runtime::{authz_pack, Ctx, Result};
 
 /// PromotedPack digests of the packs `p` depends on (all must already be promoted).
 fn dependencies(tx: &mut Tx<'_>, p: &ChangePack) -> Result<Vec<Digest>> {
@@ -56,7 +56,7 @@ pub(crate) fn promote(
     id: PackId,
     generation: u64,
 ) -> Result<CommandResult> {
-    authz(tx, ctx, "changepack.promote", None)?;
+    authz_pack(tx, ctx, "changepack.promote", id)?;
     let mut p = packs::load(tx, id)?;
     match p.state {
         PackState::Qualified => {}
@@ -91,17 +91,39 @@ pub(crate) fn promote(
     let s = Subject {
         generation,
         candidate: sealed.candidate,
+        baseline_context: p.baseline_context,
     };
+    // AEVC-VRF-0007 / AEVC-PRO-0001 (v0.2): the exact Baseline context the qualification was
+    // decided for is the pack's context now, and a named Baseline still exists and verifies.
+    let (_, qualified): (_, crate::protocol::PolicyDecision) =
+        tx.require_object(&q.decision, ObjectKind::PolicyDecision)?;
+    if qualified.baseline_context != s.baseline_context {
+        return Err(ProtocolError::new(
+            ErrorCode::Conflict,
+            format!(
+                "the pack's Baseline context changed since qualification ({:?} -> {:?}); qualify it again",
+                qualified.baseline_context, s.baseline_context
+            ),
+        )
+        .with_object(id));
+    }
+    if let Some(c) = &s.baseline_context {
+        packs::check_baseline_context(tx, c)?;
+    }
     let candidate = evidence::candidate(tx, &s)?;
-    if !candidate.effects.iter().all(|e| {
-        crate::execution::provenance_complete(&e.provenance)
-            && e.provenance.generation == generation
-    }) {
+    if !candidate
+        .effects
+        .iter()
+        .all(|e| crate::execution::provenance_complete(&e.provenance))
+    {
         return Err(ProtocolError::new(
             ErrorCode::NotQualified,
-            "candidate contains effects without complete provenance for this generation",
+            "candidate contains effects without complete provenance",
         ));
     }
+    // AEVC-PRO-0001 (v0.2): carried-forward effects keep their admission generation; promotion
+    // repeats the seal revalidation inside its transaction (AEVC-LIFE-0008).
+    super::execution::revalidate_effects(tx, &p, &candidate.effects, generation)?;
     // Mandatory and pack policies must still allow, over the current facts.
     let mut res = evidence::results(tx, id)?;
     let (decision, outcome) = evidence::decide(tx, &p, &s, &mut res)?;
@@ -175,6 +197,7 @@ pub(crate) fn promote(
         intent: p.intent.clone(),
         metadata: p.metadata.clone(),
         provenance_root: crate::execution::provenance_root(&candidate.effects)?,
+        baseline_context: s.baseline_context,
     };
     let promoted_obj = tx.object(
         ObjectKind::PromotedPack,

@@ -10,8 +10,8 @@ use crate::extension::wire::{ApplyOutput, Operation, ValidateOutput};
 use crate::protocol::{
     err, ActiveEdge, ActiveEdgeKind, AppliedEffect, Blob, ChangePack, CommandResult, Digest,
     EffectId, EffectProposal, ErrorCode, Execution, ExecutionId, ExecutionRequest, ExecutionState,
-    LeaseId, NamespaceId, NodeRef, ObjectKind, Observation, PrincipalId, ProtocolError, Provenance,
-    ProviderDescriptor, ResourceRef, WorkUnitState,
+    LeaseId, NamespaceId, NodeRef, ObjectKind, Observation, PackId, PrincipalId, ProtocolError,
+    Provenance, ProviderDescriptor, ResourceRef, WorkUnitState,
 };
 use serde_json::{json, Value};
 
@@ -19,7 +19,7 @@ use super::packs;
 use crate::runtime::records::{self, ExtensionRecord};
 use crate::runtime::tx::Tx;
 use crate::runtime::view::NsView;
-use crate::runtime::{authz, ext, Ctx, Result, Shared};
+use crate::runtime::{authz, authz_pack, ext, Ctx, Result, Shared};
 
 const MAX_INLINE_OBSERVATION: usize = 64 * 1024;
 const MAX_BLOB: usize = 8 * 1024 * 1024;
@@ -96,12 +96,21 @@ fn authorize_scope(
     principal: PrincipalId,
     action: &str,
     scope: &crate::protocol::ResourceSelector,
+    pack: PackId,
 ) -> Result<Vec<Digest>> {
     let view = NsView {
         tx,
         roots: ctx.roots.clone(),
     };
-    Ok(crate::authority::authorize_scope(&view, tx.now, principal, action, scope)?.grants)
+    Ok(crate::authority::authorize_scope_for_pack(
+        &view,
+        tx.now,
+        principal,
+        action,
+        scope,
+        Some(pack),
+    )?
+    .grants)
 }
 
 fn authorize_resource(
@@ -110,6 +119,7 @@ fn authorize_resource(
     principal: PrincipalId,
     action: &str,
     r: &ResourceRef,
+    pack: PackId,
 ) -> Result<Vec<Digest>> {
     let view = NsView {
         tx,
@@ -119,12 +129,13 @@ fn authorize_resource(
         principal,
         action,
         resource: Some(r),
+        pack: Some(pack),
     };
     Ok(crate::authority::authorize(&view, tx.now, &req)?.grants)
 }
 
 pub(crate) fn start(tx: &mut Tx<'_>, ctx: &Ctx, req: ExecutionRequest) -> Result<CommandResult> {
-    let admission = authz(tx, ctx, "execution.start", None)?;
+    let admission = authz_pack(tx, ctx, "execution.start", req.pack)?;
     for k in req.allowed_effects.iter() {
         exec::check_kind(k)?;
     }
@@ -135,7 +146,23 @@ pub(crate) fn start(tx: &mut Tx<'_>, ctx: &Ctx, req: ExecutionRequest) -> Result
     let idem_key = records::key(&tx.ns, &req.idempotency_key);
     if let Some(existing) = tx.get::<ExecutionId>(records::EXECUTION_IDEMPOTENCY, &idem_key)? {
         let e: Execution = tx.require(records::EXECUTION, &exe_key(tx, existing), "execution")?;
-        if e.work_unit == req.work_unit && e.pack == req.pack && !e.state.is_terminal() {
+        // AEVC-EXE-0003 (v0.2): the same key with the same admission fingerprint returns the
+        // existing execution whatever its current state; anything else is a conflict.
+        let same = e.actor == ctx.principal
+            && e.pack == req.pack
+            && e.generation == req.expected_generation
+            && e.work_unit == req.work_unit
+            && e.provider == req.provider
+            && e.harness == req.harness
+            && e.worker == req.worker
+            && e.allowed_resources == req.allowed_resources
+            && e.allowed_effects == req.allowed_effects
+            && e.context == req.context
+            && e.timeout_ms == req.timeout_ms
+            && e.budget == req.budget
+            && e.max_attempts == req.max_attempts
+            && e.retry_of == req.retry_of;
+        if same {
             tx.emit(
                 "execution.admission_replayed",
                 json!({"execution": e.id}),
@@ -154,6 +181,40 @@ pub(crate) fn start(tx: &mut Tx<'_>, ctx: &Ctx, req: ExecutionRequest) -> Result
             "idempotency key already used for another execution",
         )
         .with_object(existing));
+    }
+    // DEV-18 (i): the actor's authority over the requested scope (AEVC-EXE-0002) is decided
+    // before any pack-state-sensitive error. A provider or effect kind that is not registered
+    // has no required actions to check; the ordered admission checks below report it.
+    let mut grants: BTreeSet<Digest> = admission.grants.into_iter().collect();
+    if let Some(p) = provider(tx, &req.provider)? {
+        for a in &p.required_actions {
+            grants.extend(authz_pack(tx, ctx, a, req.pack)?.grants);
+        }
+    }
+    for kind in &req.allowed_effects {
+        let rec = match ext::by_effect(tx, kind) {
+            Ok(rec) => rec,
+            Err(e) if e.code == ErrorCode::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        let decl = rec
+            .manifest
+            .effect_kinds
+            .iter()
+            .find(|e| &e.kind == kind)
+            .ok_or_else(|| err::internal("effect declaration"))?;
+        for sel in &req.allowed_resources {
+            for action in &decl.required_actions {
+                grants.extend(authorize_scope(
+                    tx,
+                    ctx,
+                    ctx.principal,
+                    action,
+                    sel,
+                    req.pack,
+                )?);
+            }
+        }
     }
     let pack: ChangePack = packs::load(tx, req.pack)?;
     let unit = pack.work_units.iter().find(|w| w.id == req.work_unit);
@@ -187,7 +248,7 @@ pub(crate) fn start(tx: &mut Tx<'_>, ctx: &Ctx, req: ExecutionRequest) -> Result
                 }
             }
             Err(e) if e.code == ErrorCode::NotFound => unregistered.push(k.clone()),
-            // A registry lookup failure is not "unregistered".
+            // A registry lookup failure is not "unregistered" (AEVC-CAP-0008).
             Err(e) => return Err(e),
         }
     }
@@ -227,25 +288,6 @@ pub(crate) fn start(tx: &mut Tx<'_>, ctx: &Ctx, req: ExecutionRequest) -> Result
         has_scope: req.allowed_effects.is_empty() || !req.allowed_resources.is_empty(),
     })?;
     let provider = prov.ok_or_else(|| err::not_found("provider"))?;
-    // Authority over the whole requested scope, for the actor, before anything starts.
-    let mut grants: BTreeSet<Digest> = admission.grants.into_iter().collect();
-    for a in &provider.required_actions {
-        grants.extend(authz(tx, ctx, a, None)?.grants);
-    }
-    for kind in &req.allowed_effects {
-        let rec = ext::by_effect(tx, kind)?;
-        let decl = rec
-            .manifest
-            .effect_kinds
-            .iter()
-            .find(|e| &e.kind == kind)
-            .ok_or_else(|| err::internal("effect declaration"))?;
-        for sel in &req.allowed_resources {
-            for action in &decl.required_actions {
-                grants.extend(authorize_scope(tx, ctx, ctx.principal, action, sel)?);
-            }
-        }
-    }
     for d in &req.context {
         tx.load_object(d)?.ok_or_else(|| {
             err::not_found(format!("context object {d} not found")).with_object(d)
@@ -343,6 +385,21 @@ pub(crate) fn start(tx: &mut Tx<'_>, ctx: &Ctx, req: ExecutionRequest) -> Result
     })
 }
 
+/// Loads an execution and authorizes `action` on its pack (AEVC-CAP-0009). An unknown
+/// execution is reported only to principals who hold the action at all.
+fn load_authorized(tx: &mut Tx<'_>, ctx: &Ctx, id: ExecutionId, action: &str) -> Result<Execution> {
+    match tx.get::<Execution>(records::EXECUTION, &exe_key(tx, id))? {
+        Some(e) => {
+            authz_pack(tx, ctx, action, e.pack)?;
+            Ok(e)
+        }
+        None => {
+            authz(tx, ctx, action, None)?;
+            Err(err::not_found("execution not found"))
+        }
+    }
+}
+
 /// Loads an execution for a worker-side command and checks caller, state and lease.
 fn load_for_worker(
     tx: &mut Tx<'_>,
@@ -351,10 +408,17 @@ fn load_for_worker(
     lease: LeaseId,
     action: &str,
 ) -> Result<Execution> {
-    authz(tx, ctx, action, None)?;
-    let e: Execution = tx.require(records::EXECUTION, &exe_key(tx, id), "execution")?;
+    // DEV-18 (g): ownership is established before any execution state is disclosed. A caller
+    // that is neither the actor nor the provider learns only its authorization outcome; the
+    // owner of a LOST execution learns EXECUTION_LOST even if its authority has since failed;
+    // on a live execution the owner's grant failures apply.
+    let Some(e) = tx.get::<Execution>(records::EXECUTION, &exe_key(tx, id))? else {
+        authz(tx, ctx, action, None)?;
+        return Err(err::not_found("execution not found"));
+    };
     let provider_principal = provider(tx, &e.provider)?.map(|p| p.principal);
     if ctx.principal != e.actor && Some(ctx.principal) != provider_principal {
+        authz_pack(tx, ctx, action, e.pack)?;
         return Err(
             err::forbidden("only the execution's actor or provider may drive it").with_object(id),
         );
@@ -366,6 +430,8 @@ fn load_for_worker(
         )
         .with_object(id));
     }
+    authz_pack(tx, ctx, action, e.pack)?;
+    refuse_quarantined(tx, e.pack)?;
     if e.state.is_terminal() {
         return Err(ProtocolError::new(
             ErrorCode::InvalidTransition,
@@ -379,6 +445,15 @@ fn load_for_worker(
         );
     }
     Ok(e)
+}
+
+/// DEV-18 (e): no worker command or cancellation while the execution's pack is quarantined.
+fn refuse_quarantined(tx: &mut Tx<'_>, pack: PackId) -> Result<()> {
+    let p = packs::load(tx, pack)?;
+    if p.state == crate::protocol::PackState::Quarantined {
+        return Err(packs::state_error(&p, "drive an execution of"));
+    }
+    Ok(())
 }
 
 fn require_live_lease(tx: &Tx<'_>, e: &Execution) -> Result<()> {
@@ -471,16 +546,107 @@ pub(crate) fn heartbeat(
     })
 }
 
+/// Committed outcome of an effect idempotency key (AEVC-EXE-0010).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct EffectKeyRecord {
+    proposal_digest: Digest,
+    /// `APPLIED` or `REJECTED`.
+    outcome: String,
+    effect: EffectId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    generation: Option<u64>,
+}
+
+/// Looks up an effect idempotency key after authenticating the caller as the execution's actor
+/// or provider, and before any lease, liveness or state check: a retry after a restart, a lost
+/// lease or a terminal transition still returns the committed outcome (AEVC-EXE-0010).
+fn replay_effect_key(
+    tx: &mut Tx<'_>,
+    ctx: &Ctx,
+    id: ExecutionId,
+    effect: &EffectProposal,
+    key: &str,
+) -> Result<(String, Digest, Option<CommandResult>)> {
+    if key.is_empty() || key.len() > 128 {
+        return Err(err::invalid("effect idempotency_key must be 1..=128 bytes"));
+    }
+    let e = load_authorized(tx, ctx, id, "execution.start")?;
+    let provider_principal = provider(tx, &e.provider)?.map(|p| p.principal);
+    if ctx.principal != e.actor && Some(ctx.principal) != provider_principal {
+        return Err(
+            err::forbidden("only the execution's actor or provider may drive it").with_object(id),
+        );
+    }
+    let record_key = records::key(&tx.ns, format!("{id}/{key}"));
+    let digest = crate::crypto::digest_of(effect)?;
+    let Some(rec) = tx.get::<EffectKeyRecord>(records::EFFECT_IDEMPOTENCY, &record_key)? else {
+        return Ok((record_key, digest, None));
+    };
+    if rec.proposal_digest != digest {
+        return Err(ProtocolError::new(
+            ErrorCode::Conflict,
+            "effect idempotency key already used for a different proposal",
+        )
+        .with_object(id));
+    }
+    tx.emit(
+        "effect.submission_replayed",
+        json!({"execution": id, "effect": rec.effect, "outcome": rec.outcome}),
+        vec![id.to_string(), rec.effect.to_string()],
+    );
+    Ok((
+        record_key,
+        digest,
+        Some(CommandResult {
+            id: Some(rec.effect.to_string()),
+            state: Some(rec.outcome),
+            generation: rec.generation,
+            ..Default::default()
+        }),
+    ))
+}
+
 pub(crate) fn submit_effect(
     tx: &mut Tx<'_>,
     ctx: &Ctx,
     id: ExecutionId,
     lease: LeaseId,
     effect: EffectProposal,
+    idempotency_key: Option<String>,
 ) -> Result<CommandResult> {
+    let keyed = match idempotency_key {
+        Some(k) => match replay_effect_key(tx, ctx, id, &effect, &k)? {
+            (_, _, Some(replayed)) => return Ok(replayed),
+            (record_key, digest, None) => Some((record_key, digest)),
+        },
+        None => None,
+    };
+    let remember =
+        |tx: &mut Tx<'_>, outcome: &str, effect: EffectId, generation: Option<u64>| match &keyed {
+            Some((record_key, digest)) => tx.put(
+                records::EFFECT_IDEMPOTENCY,
+                record_key,
+                &EffectKeyRecord {
+                    proposal_digest: *digest,
+                    outcome: outcome.into(),
+                    effect,
+                    generation,
+                },
+            ),
+            None => Ok(()),
+        };
     let mut e = load_for_worker(tx, ctx, id, lease, "execution.start")?;
     require_live_lease(tx, &e)?;
     exec::check_kind(&effect.kind)?;
+    // AEVC-EXT-0012: only the runtime constructs refs to its own resources.
+    if crate::core::names::is_reserved(&effect.target.kind)
+        || crate::core::names::is_reserved(&effect.target.extension)
+        || crate::core::names::is_reserved(&effect.kind)
+    {
+        return Err(err::invalid(
+            "effects cannot target runtime-reserved aevc. resources",
+        ));
+    }
     if !e.allowed_effects.contains(&effect.kind) {
         return Err(err::forbidden(format!(
             "effect kind {} is outside the execution's allowed effects",
@@ -516,13 +682,14 @@ pub(crate) fn submit_effect(
             e.actor,
             action,
             &effect.target,
+            e.pack,
         )?);
     }
     let mut pack = admitted_pack(tx, &e)?;
     ensure_running(tx, &mut e)?;
     let prior = exec::prior_effects(&pack.candidate_effects, &effect.target);
     let scope = [effect.target.clone()];
-    let (out, _, _) = ext::invoke(
+    let out = ext::invoke(
         tx,
         &rec,
         Operation::ValidateEffect {
@@ -532,7 +699,8 @@ pub(crate) fn submit_effect(
         None,
         &scope,
         &prior,
-    )?;
+    )?
+    .output;
     let verdict: ValidateOutput = ext::decode(&rec, out)?;
     let effect_id: EffectId = tx.rt.ids.next();
     if !verdict.valid {
@@ -542,13 +710,15 @@ pub(crate) fn submit_effect(
             vec![id.to_string(), effect_id.to_string()],
         );
         save(tx, &e)?;
+        remember(tx, "REJECTED", effect_id, None)?;
         return Ok(CommandResult {
             id: Some(effect_id.to_string()),
             state: Some("REJECTED".into()),
             ..Default::default()
         });
     }
-    let (out, _, extension) = ext::invoke(
+    let proposal_digest = crate::crypto::digest_of(&effect)?;
+    let inv = ext::invoke(
         tx,
         &rec,
         Operation::ApplyEffect {
@@ -559,7 +729,19 @@ pub(crate) fn submit_effect(
         &scope,
         &prior,
     )?;
-    let applied: ApplyOutput = ext::decode(&rec, out)?;
+    let applied: ApplyOutput = ext::decode(&rec, inv.output)?;
+    let extension = inv.extension;
+    let transcript = match inv.recording {
+        Some(recording) => Some(store_transcript(
+            tx,
+            &rec,
+            &inv.info,
+            id,
+            proposal_digest,
+            recording,
+        )?),
+        None => None,
+    };
     let provenance = Provenance {
         actor: e.actor,
         caller: ctx.caller,
@@ -574,6 +756,9 @@ pub(crate) fn submit_effect(
         execution: id,
         runtime_instance: tx.rt.instance,
         inputs: e.context.clone(),
+        host_call_transcript: transcript,
+        legacy_external_apply: rec.contract < crate::protocol::CONTRACT_VERSION
+            && rec.legacy_external_apply,
     };
     if !exec::provenance_complete(&provenance) {
         return Err(err::invalid("effect lacks minimum provenance"));
@@ -593,6 +778,7 @@ pub(crate) fn submit_effect(
     packs::save(tx, &mut pack, false)?;
     e.effects.push(effect_id);
     save(tx, &e)?;
+    remember(tx, "APPLIED", effect_id, Some(e.generation))?;
     tx.emit(
         "effect.applied",
         json!({"execution": id, "effect": effect_id, "kind": effect.kind, "target": effect.target, "outcome": applied.outcome, "generation": e.generation}),
@@ -606,6 +792,104 @@ pub(crate) fn submit_effect(
     })
 }
 
+/// Stores a contract-0.2 `apply_effect` transcript (AEVC-EXT-0013): each resource read's
+/// content becomes a blob, the transcript references it by digest, both are staged in this
+/// command's batch (CAS bytes are written and verified before the SQL commit that indexes them),
+/// and both are bound to the resources they reveal so that reads need resource read authority.
+fn store_transcript(
+    tx: &mut Tx<'_>,
+    rec: &ExtensionRecord,
+    info: &crate::protocol::InvocationProvenance,
+    execution: ExecutionId,
+    proposal_digest: Digest,
+    recording: ext::Recording,
+) -> Result<Digest> {
+    use crate::protocol::{
+        HostCallTranscript, MAX_TRANSCRIPT_BYTES, MAX_TRANSCRIPT_ENTRIES, MAX_TRANSCRIPT_ENTROPY,
+    };
+    let limit = |m: &str| {
+        ProtocolError::new(
+            ErrorCode::ResourceLimit,
+            format!("host_call_transcript: {m}"),
+        )
+    };
+    if recording.entries.len() > MAX_TRANSCRIPT_ENTRIES {
+        return Err(limit("too many host calls"));
+    }
+    if recording.entropy_bytes > MAX_TRANSCRIPT_ENTROPY {
+        return Err(limit("too much entropy"));
+    }
+    let mut contents = Vec::with_capacity(recording.contents.len());
+    for data in recording.contents {
+        let blob = tx.object(
+            ObjectKind::Blob,
+            None,
+            &Blob {
+                media_type: "application/json".into(),
+                data,
+            },
+            false,
+        )?;
+        contents.push(blob.digest());
+    }
+    let mut entries = recording.entries;
+    let mut bindings: Vec<(ResourceRef, Digest)> = Vec::new();
+    for e in &mut entries {
+        let Some(i) = e.response.get("content_index").and_then(Value::as_u64) else {
+            continue;
+        };
+        let d = *contents
+            .get(i as usize)
+            .ok_or_else(|| err::integrity("transcript references missing content"))?;
+        e.response = json!({"content": d});
+        let r: ResourceRef = serde_json::from_value(e.request["resource_ref"].clone())
+            .map_err(|_| err::internal("transcript resource"))?;
+        bindings.push((r, d));
+    }
+    let transcript = HostCallTranscript {
+        effect_proposal_digest: proposal_digest,
+        execution,
+        invocation_id: info.invocation_id.clone(),
+        extension_manifest_digest: rec.manifest_digest,
+        artifact_digest: info.artifact_digest,
+        contract_version: info.contract,
+        entry_count: entries.len() as u32,
+        entries,
+    };
+    if crate::canonical::to_canonical(&transcript)?.len() > MAX_TRANSCRIPT_BYTES {
+        return Err(limit("transcript too large"));
+    }
+    let obj = tx.object(
+        ObjectKind::HostCallTranscript,
+        Some(info.invocation_id.clone()),
+        &transcript,
+        false,
+    )?;
+    let resources: Vec<ResourceRef> = bindings.iter().map(|(r, _)| r.clone()).collect();
+    for (r, d) in &bindings {
+        protect(tx, *d, std::slice::from_ref(r))?;
+    }
+    protect(tx, obj.digest(), &resources)?;
+    Ok(obj.digest())
+}
+
+/// Binds an object's readability to read authority over `resources` (union with earlier
+/// bindings: deduplicated bytes keep the strictest policy).
+pub(crate) fn protect(tx: &mut Tx<'_>, digest: Digest, resources: &[ResourceRef]) -> Result<()> {
+    let key = records::key(&tx.ns, digest);
+    let mut set: BTreeSet<ResourceRef> = tx
+        .get::<Vec<ResourceRef>>(records::PROTECTED_OBJECT, &key)?
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    set.extend(resources.iter().cloned());
+    tx.put(
+        records::PROTECTED_OBJECT,
+        &key,
+        &set.into_iter().collect::<Vec<_>>(),
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn append_observation(
     tx: &mut Tx<'_>,
@@ -617,13 +901,16 @@ pub(crate) fn append_observation(
     blob: Option<Blob>,
     related_resources: Vec<ResourceRef>,
     related_effects: Vec<EffectId>,
+    blob_ref: Option<Digest>,
 ) -> Result<CommandResult> {
-    authz(tx, ctx, "observation.append", None)?;
     let mut e = load_for_worker(tx, ctx, id, lease, "execution.start")?;
+    authz_pack(tx, ctx, "observation.append", e.pack)?;
     require_live_lease(tx, &e)?;
     exec::check_kind(&kind)?;
-    if payload.is_none() && blob.is_none() {
-        return Err(err::invalid("an observation needs a payload or a blob"));
+    if payload.is_none() && blob.is_none() && blob_ref.is_none() {
+        return Err(err::invalid(
+            "an observation needs a payload, a blob or a blob_ref",
+        ));
     }
     if let Some(p) = &payload {
         if crate::canonical::to_canonical(p)?.len() > MAX_INLINE_OBSERVATION {
@@ -641,9 +928,18 @@ pub(crate) fn append_observation(
         )));
     }
     ensure_running(tx, &mut e)?;
-    let blob_digest = match blob {
-        Some(b) => Some(tx.object(ObjectKind::Blob, None, &b, false)?.digest()),
-        None => None,
+    let blob_digest = match (blob, blob_ref) {
+        (Some(_), Some(_)) => {
+            return Err(err::invalid(
+                "an observation has an inline blob or a blob_ref, not both",
+            ))
+        }
+        (Some(b), None) => Some(tx.object(ObjectKind::Blob, None, &b, false)?.digest()),
+        (None, Some(r)) => {
+            super::exchange::content_ref(tx, ctx, &r, false)?;
+            Some(r)
+        }
+        (None, None) => None,
     };
     let obs_id = tx.rt.ids.next();
     let observation = Observation {
@@ -673,6 +969,8 @@ pub(crate) fn append_observation(
             execution: id,
             runtime_instance: tx.rt.instance,
             inputs: e.context.clone(),
+            host_call_transcript: None,
+            legacy_external_apply: false,
         },
     };
     let obj = tx.object(
@@ -767,14 +1065,14 @@ pub(crate) fn cancel(
     id: ExecutionId,
     reason: Option<String>,
 ) -> Result<CommandResult> {
-    authz(tx, ctx, "execution.cancel", None)?;
-    let mut e: Execution = tx.require(records::EXECUTION, &exe_key(tx, id), "execution")?;
+    let mut e: Execution = load_authorized(tx, ctx, id, "execution.cancel")?;
     if e.state == ExecutionState::Lost {
         return Err(ProtocolError::new(
             ErrorCode::ExecutionLost,
             format!("execution {id} was lost"),
         ));
     }
+    refuse_quarantined(tx, e.pack)?;
     e.failure = reason.clone();
     transition(
         tx,
@@ -790,6 +1088,32 @@ pub(crate) fn cancel(
         state: Some("CANCELLED".into()),
         ..Default::default()
     })
+}
+
+/// DEV-18 (f) and interpretation 6: quarantine and abandonment fence the pack's live work in
+/// their own commit. Every active execution of `pack` becomes CANCELLED with `reason`, so it can
+/// neither continue nor resume. Admitted effects, receipts and invocation records (STARTED,
+/// INDETERMINATE) are untouched: a cancellation says nothing about external side effects.
+pub(crate) fn fence_pack(tx: &mut Tx<'_>, pack: PackId, reason: &str) -> Result<()> {
+    for id in active_list(tx)? {
+        let Some(mut e) = tx.get::<Execution>(records::EXECUTION, &exe_key(tx, id))? else {
+            return Err(err::integrity(format!("active execution {id} is missing")));
+        };
+        if e.pack != pack || e.state.is_terminal() {
+            continue;
+        }
+        e.failure = Some(reason.into());
+        transition(
+            tx,
+            &mut e,
+            ExecutionState::Cancelled,
+            "execution.cancelled",
+            json!({"execution": id, "reason": reason}),
+        )?;
+        set_active(tx, id, false, e.work_unit)?;
+        save(tx, &e)?;
+    }
+    Ok(())
 }
 
 /// Marks executions whose lease (plus the resumable grace period) has expired as LOST, in a
@@ -834,6 +1158,133 @@ pub(crate) fn expire_leases(rt: &Shared, ns: NamespaceId) -> Result<crate::proto
     rt.store.commit(batch)?;
     rt.notify.send_modify(|v| *v += 1);
     Ok(now)
+}
+
+/// AEVC-LIFE-0008 (D1): seal and promotion revalidate every candidate effect, carried forward
+/// across generations or not, against the authority recorded at its admission: (a) it belongs to
+/// this pack; (b) its execution is a recorded execution of this pack admitted at its provenance
+/// generation, at most `generation`; (c) its kind is still provided by a registered extension
+/// the pack binds (when it binds any), its recorded manifest resolves and its recorded
+/// registration was not retired from the reserved prefix (AEVC-EXT-0019); (d) its kind and target
+/// lie within the execution's admitted scope; (e) no grant of its recorded chain has been revoked
+/// (expiry after admission is not a withdrawal). A structural change never widens a past
+/// effect's authority. Failures list the effect IDs (`CONFLICT`, or `CAPABILITY_REVOKED`).
+pub(crate) fn revalidate_effects(
+    tx: &mut Tx<'_>,
+    pack: &ChangePack,
+    effects: &[AppliedEffect],
+    generation: u64,
+) -> Result<()> {
+    let mut invalid: Vec<(EffectId, String)> = Vec::new();
+    let mut revoked: Vec<EffectId> = Vec::new();
+    for fx in effects {
+        let p = &fx.provenance;
+        let why = if p.pack != pack.id {
+            Some("belongs to another pack".to_owned())
+        } else if p.generation == 0 || p.generation > generation {
+            Some(format!("was admitted at generation {}", p.generation))
+        } else {
+            match tx.get::<Execution>(records::EXECUTION, &exe_key(tx, p.execution))? {
+                None => Some("has no recorded execution".into()),
+                Some(e) if e.pack != pack.id || e.generation != p.generation => {
+                    Some("execution does not match its provenance".into())
+                }
+                Some(e)
+                    if !e.allowed_effects.contains(&fx.kind)
+                        || !exec::in_scope(&e.allowed_resources, &fx.target) =>
+                {
+                    Some("is outside the scope admitted for its execution".into())
+                }
+                Some(_) => match ext::by_effect(tx, &fx.kind) {
+                    Err(err) if err.code == ErrorCode::NotFound => {
+                        Some(format!("kind {} is no longer provided", fx.kind))
+                    }
+                    Err(err) => return Err(err),
+                    Ok(rec)
+                        if !pack.extension_bindings.is_empty()
+                            && !pack.extension_bindings.contains(&rec.manifest.id) =>
+                    {
+                        Some(format!(
+                            "extension {} is not bound to the pack",
+                            rec.manifest.id
+                        ))
+                    }
+                    Ok(_) => match &p.extension {
+                        None => Some("has no recorded extension".into()),
+                        Some(x) if tx.load_object(&x.manifest_digest)?.is_none() => {
+                            Some(format!("manifest {} is not resolvable", x.manifest_digest))
+                        }
+                        // AEVC-EXT-0019 (ADR 0031): a retired reserved registration's authority
+                        // ends with it; a replacement providing the same kinds does not inherit
+                        // the effects admitted under it.
+                        Some(x)
+                            if tx
+                                .get::<records::ExtensionRecord>(
+                                    records::EXTENSION,
+                                    &records::key(&tx.ns, &x.id),
+                                )?
+                                .is_some_and(|r| r.retired_reserved.is_some()) =>
+                        {
+                            Some(format!(
+                                "was admitted under {}, a registration retired from the reserved prefix",
+                                x.id
+                            ))
+                        }
+                        Some(_) => None,
+                    },
+                },
+            }
+        };
+        if let Some(why) = why {
+            invalid.push((fx.id, why));
+            continue;
+        }
+        for g in &p.grants {
+            if grant_revoked(tx, g)? {
+                revoked.push(fx.id);
+                break;
+            }
+        }
+    }
+    if let Some((first, why)) = invalid.first() {
+        let mut e = err::conflict(format!(
+            "{} candidate effect(s) fail revalidation; effect {first} {why}",
+            invalid.len()
+        ));
+        for (id, _) in &invalid {
+            e = e.with_object(id);
+        }
+        return Err(e);
+    }
+    if !revoked.is_empty() {
+        let mut e = ProtocolError::new(
+            ErrorCode::CapabilityRevoked,
+            format!(
+                "{} candidate effect(s) rest on a revoked grant",
+                revoked.len()
+            ),
+        );
+        for id in &revoked {
+            e = e.with_object(id);
+        }
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// A recorded grant-chain digest refers to a revoked grant. Fails closed on lookup errors.
+fn grant_revoked(tx: &Tx<'_>, digest: &Digest) -> Result<bool> {
+    let Some(obj) = tx.load_object(digest)? else {
+        return Err(err::integrity(format!(
+            "recorded grant {digest} is missing"
+        )));
+    };
+    let g: crate::protocol::SignedGrant = obj
+        .body()
+        .map_err(|_| err::integrity(format!("recorded grant {digest} is malformed")))?;
+    Ok(tx
+        .peek::<records::GrantRecord>(records::GRANT, &records::key(&tx.ns, g.body.id))?
+        .is_some_and(|r| r.revoked))
 }
 
 /// Records a runtime-owned VERIFIES/EVALUATES edge from a result object to its candidate.

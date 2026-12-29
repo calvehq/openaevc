@@ -2,6 +2,8 @@
 
 An extension adds a domain — resource kinds, effect kinds, verifiers, evaluators, composition validators — without changing the runtime. It is an executable that speaks the Extension Contract (`spec/extensions.md`) over stdin/stdout. Complete examples: `examples/custom-extension-rust/main.rs` (Rust, ~100 lines) and `examples/custom-extension-python/extension.py` (Python).
 
+The host runs a registered extension from a verified copy of the registered bytes, with the extension directory as the working directory, and passes the verified digest in `AEVC_ARTIFACT_DIGEST` (AEVC-EXT-0021, ADR 0037). `self_artifact_digest()` (Rust) and `artifact_digest(path)` (Python) return that value and hash the executable only when it is absent (an older host). Locate files shipped with the extension through the working directory, not through the executable's own path. Startup until `hello` has its own budget, separate from the operation deadline.
+
 ## 0. Add the dependency
 
 An extension needs only the default build of the `openaevc` crate (no runtime, storage or HTTP stack):
@@ -26,7 +28,7 @@ ExtensionManifest {
     version: "1.0.0".into(),
     protocol: SUPPORTED_PROTOCOL,
     contract: SUPPORTED_CONTRACT,
-    artifact_digest: self_artifact_digest(),     // sha256 of this executable
+    artifact_digest: self_artifact_digest(),     // the host-verified digest (AEVC_ARTIFACT_DIGEST)
     resource_kinds: vec![ResourceKindDecl { kind: "counter.value".into(), description: None }],
     effect_kinds: vec![EffectKindDecl {
         kind: "counter.increment".into(),

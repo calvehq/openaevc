@@ -5,7 +5,7 @@ import json
 import os
 import socket
 
-from ._generated import PROTOCOL_VERSION
+from ._generated import PROTOCOL_VERSION, PROTOCOL_VERSION_MIN
 import urllib.parse
 
 from .canonical import CanonicalError, decode, encode, prune
@@ -31,14 +31,18 @@ class ProtocolError(Exception):
 class Session:
     def __init__(self, key: SigningKey, principal: str, namespace: str | None = None, act_as: str | None = None):
         self.key, self.principal, self.namespace, self.act_as = key, principal, namespace, act_as
+        # The protocol version envelopes carry: this SDK's newest until negotiated.
+        self.version = PROTOCOL_VERSION
 
     def with_namespace(self, ns: str) -> "Session":
-        return Session(self.key, self.principal, ns, self.act_as)
+        s = Session(self.key, self.principal, ns, self.act_as)
+        s.version = self.version
+        return s
 
     def envelope(self, body: dict) -> dict:
         now = canonical_timestamp(datetime.datetime.now(datetime.timezone.utc))
         env = prune({
-            "protocol_version": PROTOCOL_VERSION,
+            "protocol_version": self.version,
             "request_id": new_id("req"),
             "namespace": self.namespace,
             "caller": self.principal,
@@ -114,13 +118,16 @@ class Client:
         return json.loads(self._request("GET", "/v1/info", {})[1])
 
     def negotiate(self) -> str:
+        """Selects the highest protocol version both sides support (AEVC-VER-0003) and uses it
+        for this client's session."""
         info = self.info()
-        v = tuple(map(int, PROTOCOL_VERSION.split(".")))
-        lo = tuple(map(int, info["protocol"]["min"].split(".")))
-        hi = tuple(map(int, info["protocol"]["max"].split(".")))
-        if not lo <= v <= hi:
-            raise ProtocolError({"code": "PROTOCOL_VERSION_UNSUPPORTED", "message": f"daemon supports {lo}..{hi}", "retryable": False})
-        return PROTOCOL_VERSION
+        parse = lambda v: tuple(map(int, v.split(".")))
+        lo = max(parse(PROTOCOL_VERSION_MIN), parse(info["protocol"]["min"]))
+        hi = min(parse(PROTOCOL_VERSION), parse(info["protocol"]["max"]))
+        if lo > hi:
+            raise ProtocolError({"code": "PROTOCOL_VERSION_UNSUPPORTED", "message": f"daemon supports {info['protocol']['min']}..{info['protocol']['max']}, SDK supports {PROTOCOL_VERSION_MIN}..{PROTOCOL_VERSION}", "retryable": False})
+        self.session.version = ".".join(map(str, hi))
+        return self.session.version
 
     def command(self, body: dict) -> dict:
         return self._post("/v1/commands", self.session.envelope(body))
@@ -178,8 +185,12 @@ class Client:
     def register_principal(self, principal: dict) -> str:
         return self.command({"type": "RegisterPrincipal", "principal": principal})["result"]["id"]
 
-    def register_extension(self, entrypoint: str, digest: str, approved=("resource.read",)) -> str:
-        return self.command({"type": "RegisterExtension", "entrypoint": entrypoint, "artifact_digest": digest, "approved_host_capabilities": list(approved)})["result"]["digest"]
+    def register_extension(self, entrypoint: str, digest: str, approved=("resource.read",), approve_unconfined: bool = False) -> str:
+        """``approve_unconfined`` explicitly approves running this pinned artifact without OS confinement on hosts whose runner does not confine (AEVC-EXT-0015)."""
+        cmd = {"type": "RegisterExtension", "entrypoint": entrypoint, "artifact_digest": digest, "approved_host_capabilities": list(approved)}
+        if approve_unconfined:
+            cmd["approve_unconfined"] = True
+        return self.command(cmd)["result"]["digest"]
 
     def register_provider(self, provider: dict) -> str:
         return self.command({"type": "RegisterProvider", "provider": provider})["result"]["id"]
@@ -199,8 +210,12 @@ class Client:
     def heartbeat(self, lease: dict) -> dict:
         return self.command({"type": "HeartbeatExecution", "execution": lease["execution"], "lease": lease["id"], "generation": lease["generation"]})
 
-    def submit_effect(self, lease: dict, effect: dict) -> bool:
-        r = self.command({"type": "SubmitEffectProposal", "execution": lease["execution"], "lease": lease["id"], "effect": effect})
+    def submit_effect(self, lease: dict, effect: dict, idempotency_key: str | None = None) -> bool:
+        """Pass a stable ``idempotency_key`` (1..128 bytes, per execution) to make retries exactly-once (AEVC-EXE-0010)."""
+        cmd = {"type": "SubmitEffectProposal", "execution": lease["execution"], "lease": lease["id"], "effect": effect}
+        if idempotency_key is not None:
+            cmd["idempotency_key"] = idempotency_key
+        r = self.command(cmd)
         return r["result"].get("state") == "APPLIED"
 
     def complete_execution(self, lease: dict) -> dict:
@@ -221,3 +236,52 @@ class Client:
     def create_baseline(self, members: list, edges: list | None = None) -> tuple:
         r = self.command({"type": "CreateBaseline", "members": members, "edges": edges or []})
         return r["result"]["id"], r["result"]["digest"]
+
+    def issue_grant(self, grant: dict) -> str:
+        """``grant`` is a signed grant (see ``Session.sign_grant``)."""
+        return self.command({"type": "IssueCapabilityGrant", "grant": grant})["result"]["digest"]
+
+    def run_evaluation(self, pack: str, generation: int, evaluator: str, config: dict | None = None, inputs=()) -> dict:
+        return self.command(prune({"type": "RunEvaluation", "pack": pack, "generation": generation,
+                                   "evaluator": evaluator, "config": config, "inputs": list(inputs)}))
+
+    # v0.2 checkout-free inspection (spec/queries.md, AEVC-LIFE-0011/0012, AEVC-QRY-*).
+    def list_change_packs(self, state: str | None = None, after: str | None = None, limit: int | None = None,
+                          authoritative: bool | None = None) -> dict:
+        return self.query(prune({"type": "ListChangePacks", "state": state, "after": after, "limit": limit,
+                                 "authoritative": authoritative}))
+
+    def get_pack_status(self, pack: str) -> dict:
+        return self.query({"type": "GetPackStatus", "pack": pack})
+
+    def get_operation_status(self, request: str | None = None, caller: str | None = None,
+                             execution: str | None = None, invocation: str | None = None) -> dict:
+        """AEVC-QRY-0007: name exactly one of request (optionally with caller), execution or invocation."""
+        return self.query(prune({"type": "GetOperationStatus", "request": request, "caller": caller,
+                                 "execution": execution, "invocation": invocation}))
+
+    def list_event_page(self, after: int = 0, limit: int | None = None, kinds: list | None = None) -> dict:
+        """AEVC-QRY-0008: a bounded journal page; follow "next" until "complete" is true."""
+        return self.query(prune({"type": "ListEventPage", "after": after, "limit": limit, "kinds": kinds}))
+
+    def list_evidence_references(self, evidence: str, after: int | None = None, limit: int | None = None) -> dict:
+        """AEVC-QRY-0010: results citing an evidence object, within its subject pack."""
+        return self.query(prune({"type": "ListEvidenceReferences", "evidence": evidence, "after": after,
+                                 "limit": limit}))
+
+    def list_pack_results(self, pack: str, result: str | None = None, generation: int | None = None,
+                          after: int | None = None, limit: int | None = None) -> dict:
+        return self.query(prune({"type": "ListPackResults", "pack": pack, "result": result,
+                                 "generation": generation, "after": after, "limit": limit}))
+
+    def list_generations(self, pack: str, after: int | None = None, limit: int | None = None):
+        return self.query(prune({"type": "ListGenerations", "pack": pack, "after": after, "limit": limit}))
+
+    def list_receipts(self, caller: str | None = None, after: str | None = None, limit: int | None = None):
+        return self.query(prune({"type": "ListReceipts", "caller": caller, "after": after, "limit": limit}))
+
+    def list_baselines(self, after: str | None = None, limit: int | None = None) -> dict:
+        return self.query(prune({"type": "ListBaselines", "after": after, "limit": limit}))
+
+    def compare_baselines(self, a: str, b: str) -> dict:
+        return self.query({"type": "CompareBaselines", "a": a, "b": b})

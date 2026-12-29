@@ -18,7 +18,7 @@ workspace = true
 
 [dependencies]
 openaevc-conformance.workspace = true
-openaevc = { workspace = true, features = ["transport"] }
+openaevc = { workspace = true, features = ["transport", "wasm"] }
 serde_json.workspace = true
 clap.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

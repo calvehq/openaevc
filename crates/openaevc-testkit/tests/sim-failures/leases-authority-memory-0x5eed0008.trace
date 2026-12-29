@@ -1,0 +1,4 @@
+seed 0x5eed0008
+Reconstructed from the step-7h run log (the full trace was overwritten by a later failure of the same seed before persist_failure stopped overwriting):
+seed 0x5eed0008 failed: step 28: Heartbeat X0 g=2: model expects StaleGeneration, runtime answered OK CommandResult { id: Some("exe_agkb6kl4ab7u5mdlzw4du2t7ey"), ids: [], digest: None, digests: [], generation: None, state: Some("RUNNING"), lease: Some(Lease { id: lse_agkb6kl4ab6ytjfpjryvxkw7ea, execution: exe_agkb6kl4ab7u5mdlzw4du2t7ey, generation: 2, provider: "org.openaevc.testkit.provider", expires_at: 2025-01-01T00:00:10.000000000Z, heartbeat_interval_ms: 10000 }) }
+trace: crates/openaevc-testkit/tests/sim-failures/leases-authority-memory-0x5eed0008.trace

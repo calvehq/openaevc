@@ -1,0 +1,40 @@
+seed 0x5eed001c
+step 36: Submit X2 c=Some("1"): model expects OK, runtime answered ExtensionFailed: extension did not start (send hello) within its startup budget
+
+   0 a0 Create                       want OK                     got OK
+   1 a3 Abandon P0 eg=1              want OK                     got OK
+   2 a1 AddWork P0 eg=1              want InvalidTransition      got InvalidTransition
+   3 a1 Reopen P0 eg=1               want InvalidTransition      got InvalidTransition
+   4 a1 Seal P0 eg=1                 want InvalidTransition      got InvalidTransition
+   5 a1 Seal P0 eg=2                 want InvalidTransition      got InvalidTransition
+   6 a3 Promote P0 g=2               want InvalidTransition      got InvalidTransition
+   7 a3 Promote P0 g=1               want InvalidTransition      got InvalidTransition
+   8 a2 AddWork P0 eg=1              want InvalidTransition      got InvalidTransition
+   9 a2 AddWork P0 eg=1              want InvalidTransition      got InvalidTransition
+  10 a2 AddWork P0 eg=1              want InvalidTransition      got InvalidTransition
+  11 a1 Reopen P0 eg=1               want InvalidTransition      got InvalidTransition
+  12 a2 Create                       want OK                     got OK
+  13 replay of an accepted envelope
+  14 a3 AddWork P0 eg=1              want InvalidTransition      got InvalidTransition
+  15 a3 Promote P1 g=1               want NotQualified           got NotQualified
+  16 a2 Qualify P1 g=1               want InvalidTransition      got InvalidTransition
+  17 a1 Reopen P0 eg=1               want InvalidTransition      got InvalidTransition
+  18 a3 Create                       want OK                     got OK
+  19 a2 AddWork P2 eg=1              want OK                     got OK
+  20 a1 AddWork P1 eg=1              want OK                     got OK
+  21 a0 AddWork P1 eg=2              want OK                     got OK
+  22 a0 Start P1 eg=3                want OK                     got OK
+  23 a3 AddWork P2 eg=2              want OK                     got OK
+  24 a2 Start P2 eg=3                want OK                     got OK
+  25 a3 Start P2 eg=3                want OK                     got OK
+  26 a1 Start P1 eg=3                want OK                     got OK
+  27 a2 AddWork P1 eg=3              want OK                     got OK
+  28 a1 Submit X3 a=Some("1")        want StaleGeneration        got StaleGeneration
+  29 a1 Submit X3 a=None             want StaleGeneration        got StaleGeneration
+  30 a0 Seal P2 eg=3                 want Conflict               got Conflict
+  31 a0 Cancel X0                    want OK                     got OK
+  32 a2 Cancel X1                    want OK                     got OK
+  33 a2 Start P1 eg=4                want OK                     got OK
+  34 a0 Seal P0 eg=2                 want InvalidTransition      got InvalidTransition
+  35 a2 Complete X4                  want OK                     got OK
+  36 a3 Submit X2 c=Some("1")        want OK                     got ExtensionFailed

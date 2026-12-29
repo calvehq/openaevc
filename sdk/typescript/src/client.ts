@@ -3,7 +3,7 @@ import http from "node:http";
 import { encode, decode, prune, type Json } from "./canonical.ts";
 import { SigningKey, b64url, sha256 } from "./crypto.ts";
 import { newId } from "./ids.ts";
-import { PROTOCOL_VERSION } from "./generated.ts";
+import { PROTOCOL_VERSION, PROTOCOL_VERSION_MIN } from "./generated.ts";
 import { randomBytes } from "node:crypto";
 
 /** RFC 3339 UTC with exactly nine fraction digits (the canonical protocol form). */
@@ -30,6 +30,8 @@ export class Session {
   readonly principal: string;
   readonly namespace?: string;
   readonly actAs?: string;
+  /** The protocol version envelopes carry: this SDK's newest until negotiated. */
+  version: string = PROTOCOL_VERSION;
 
   constructor(key: SigningKey, principal: string, namespace?: string, actAs?: string) {
     this.key = key;
@@ -39,13 +41,15 @@ export class Session {
   }
 
   withNamespace(ns: string): Session {
-    return new Session(this.key, this.principal, ns, this.actAs);
+    const s = new Session(this.key, this.principal, ns, this.actAs);
+    s.version = this.version;
+    return s;
   }
 
   /** Builds and signs a canonical request envelope for `body`. */
   envelope(body: Json): Json {
     const env = prune({
-      protocol_version: PROTOCOL_VERSION,
+      protocol_version: this.version,
       request_id: newId("req"),
       namespace: this.namespace,
       caller: this.principal,
@@ -122,7 +126,7 @@ export class Client {
     return JSON.parse(r.body.toString("utf8"));
   }
 
-  /** Reads `/v1/info` and checks that the daemon supports this SDK's protocol version. */
+  /** Selects the highest protocol version both sides support (AEVC-VER-0003) and uses it for this client's session. */
   async negotiate(): Promise<string> {
     const info = await this.info();
     const cmp = (a: string, b: string) => {
@@ -130,9 +134,12 @@ export class Client {
       for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] - y[i];
       return 0;
     };
-    if (cmp(PROTOCOL_VERSION, info.protocol.min) < 0 || cmp(PROTOCOL_VERSION, info.protocol.max) > 0)
-      throw new ProtocolError({ code: "PROTOCOL_VERSION_UNSUPPORTED", message: `daemon supports ${info.protocol.min}..${info.protocol.max}`, retryable: false });
-    return PROTOCOL_VERSION;
+    const lo = cmp(PROTOCOL_VERSION_MIN, info.protocol.min) >= 0 ? PROTOCOL_VERSION_MIN : info.protocol.min;
+    const hi = cmp(PROTOCOL_VERSION, info.protocol.max) <= 0 ? PROTOCOL_VERSION : info.protocol.max;
+    if (cmp(lo, hi) > 0)
+      throw new ProtocolError({ code: "PROTOCOL_VERSION_UNSUPPORTED", message: `daemon supports ${info.protocol.min}..${info.protocol.max}, SDK supports ${PROTOCOL_VERSION_MIN}..${PROTOCOL_VERSION}`, retryable: false });
+    this.session.version = hi;
+    return hi;
   }
 
   command(body: Json): Promise<any> {
@@ -223,8 +230,11 @@ export class Client {
     return (await this.command({ type: "RegisterProvider", provider })).result.id;
   }
 
-  async registerExtension(entrypoint: string, artifact_digest: string, approved: string[]): Promise<string> {
-    return (await this.command({ type: "RegisterExtension", entrypoint, artifact_digest, approved_host_capabilities: approved })).result.digest;
+  /** `approveUnconfined` explicitly approves running this pinned artifact without OS confinement on hosts whose runner does not confine (AEVC-EXT-0015). */
+  async registerExtension(entrypoint: string, artifact_digest: string, approved: string[], opts: { approveUnconfined?: boolean } = {}): Promise<string> {
+    const cmd: any = { type: "RegisterExtension", entrypoint, artifact_digest, approved_host_capabilities: approved };
+    if (opts.approveUnconfined) cmd.approve_unconfined = true;
+    return (await this.command(cmd)).result.digest;
   }
 
   async startExecution(request: Json): Promise<{ execution: string; lease: any }> {
@@ -236,8 +246,11 @@ export class Client {
     return this.command({ type: "HeartbeatExecution", execution: lease.execution, lease: lease.id, generation: lease.generation });
   }
 
-  async submitEffect(lease: any, effect: Json): Promise<boolean> {
-    return (await this.command({ type: "SubmitEffectProposal", execution: lease.execution, lease: lease.id, effect })).result.state === "APPLIED";
+  /** Pass a stable `idempotencyKey` (1..128 bytes, per execution) to make retries exactly-once (AEVC-EXE-0010). */
+  async submitEffect(lease: any, effect: Json, idempotencyKey?: string): Promise<boolean> {
+    const cmd: any = { type: "SubmitEffectProposal", execution: lease.execution, lease: lease.id, effect };
+    if (idempotencyKey !== undefined) cmd.idempotency_key = idempotencyKey;
+    return (await this.command(cmd)).result.state === "APPLIED";
   }
 
   completeExecution(lease: any): Promise<any> {
@@ -263,5 +276,58 @@ export class Client {
   async createBaseline(members: string[], edges: Json[] = []): Promise<{ baseline: string; digest: string }> {
     const r = await this.command({ type: "CreateBaseline", members, edges });
     return { baseline: r.result.id, digest: r.result.digest };
+  }
+
+  /** `grant` is a signed grant (see `Session.signGrant`). */
+  async issueGrant(grant: Json): Promise<string> {
+    return (await this.command({ type: "IssueCapabilityGrant", grant })).result.digest;
+  }
+
+  runEvaluation(pack: string, generation: number, evaluator: string, config?: Json, inputs: string[] = []): Promise<any> {
+    return this.command(prune({ type: "RunEvaluation", pack, generation, evaluator, config, inputs }));
+  }
+
+  // v0.2 checkout-free inspection (spec/queries.md, AEVC-LIFE-0011/0012, AEVC-QRY-*).
+  listChangePacks(opts: { state?: string; after?: string; limit?: number; authoritative?: boolean } = {}): Promise<any> {
+    return this.query(prune({ type: "ListChangePacks", ...opts }));
+  }
+
+  getPackStatus(pack: string): Promise<any> {
+    return this.query({ type: "GetPackStatus", pack });
+  }
+
+  /** AEVC-QRY-0007: name exactly one of request (optionally with caller), execution or invocation. */
+  getOperationStatus(op: { request?: string; caller?: string; execution?: string; invocation?: string }): Promise<any> {
+    return this.query(prune({ type: "GetOperationStatus", ...op }));
+  }
+
+  /** AEVC-QRY-0008: a bounded journal page; follow `next` until `complete` is true. */
+  listEventPage(opts: { after?: number; limit?: number; kinds?: string[] } = {}): Promise<any> {
+    return this.query(prune({ type: "ListEventPage", after: opts.after ?? 0, limit: opts.limit, kinds: opts.kinds }));
+  }
+
+  /** AEVC-QRY-0010: results citing an evidence object, within its subject pack. */
+  listEvidenceReferences(evidence: string, opts: { after?: number; limit?: number } = {}): Promise<any> {
+    return this.query(prune({ type: "ListEvidenceReferences", evidence, ...opts }));
+  }
+
+  listPackResults(pack: string, opts: { result?: string; generation?: number; after?: number; limit?: number } = {}): Promise<any> {
+    return this.query(prune({ type: "ListPackResults", pack, ...opts }));
+  }
+
+  listGenerations(pack: string, opts: { after?: number; limit?: number } = {}): Promise<any> {
+    return this.query(prune({ type: "ListGenerations", pack, ...opts }));
+  }
+
+  listReceipts(opts: { caller?: string; after?: string; limit?: number } = {}): Promise<any> {
+    return this.query(prune({ type: "ListReceipts", ...opts }));
+  }
+
+  listBaselines(opts: { after?: string; limit?: number } = {}): Promise<any> {
+    return this.query(prune({ type: "ListBaselines", ...opts }));
+  }
+
+  compareBaselines(a: string, b: string): Promise<any> {
+    return this.query({ type: "CompareBaselines", a, b });
   }
 }

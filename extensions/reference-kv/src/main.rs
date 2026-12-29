@@ -52,6 +52,9 @@ impl Extension for Kv {
                 command: "openaevc-ext-reference-kv".into(),
                 args: vec![],
             },
+            fact_namespace: None,
+            operations: vec![],
+            verifier_traits: Default::default(),
         }
     }
 

@@ -191,6 +191,7 @@ fn load_tls(t: &config::Tls) -> Result<tokio_rustls::TlsAcceptor, String> {
 }
 
 async fn run(config: Config, migrate: bool) -> Result<(), String> {
+    let starting = std::time::Instant::now();
     config.validate()?;
     let kd = key_dir(&config.data_root);
     let seed = std::fs::read_to_string(kd.join("ed25519.seed")).map_err(|_| {
@@ -215,8 +216,17 @@ async fn run(config: Config, migrate: bool) -> Result<(), String> {
         } else {
             Durability::Full
         },
+        ..SqliteOptions::default()
     };
     let store = SqliteStore::open(&config.data_root, opts).map_err(|e| e.message)?;
+    #[cfg(feature = "fault-injection")]
+    arm_test_abort(&store)?;
+    // Startup phases, for diagnosing slow restarts (store open includes CAS recovery checks;
+    // runtime open includes startup verification).
+    tracing::info!(
+        event = "daemon.store_opened",
+        elapsed_ms = starting.elapsed().as_millis() as u64
+    );
     let clock = Arc::new(SystemClock);
     let rt_config = RuntimeConfig {
         admins: config
@@ -228,14 +238,47 @@ async fn run(config: Config, migrate: bool) -> Result<(), String> {
             })
             .collect(),
         replay_window_ms: config.runtime.replay_window_ms,
+        request_retention_ms: config.runtime.request_retention_ms,
+        max_requests_per_caller: config.runtime.max_requests_per_caller,
+        extension_runner: match &config.extensions.bubblewrap {
+            Some(program) => openaevc::extension::host::Runner::Bubblewrap {
+                program: program.clone(),
+            },
+            None => openaevc::extension::host::Runner::Unconfined,
+        },
+        confinement_required: config.extensions.confinement_required.clone(),
+        extension_quota: config.extensions.quota.as_ref().map(|q| {
+            openaevc::extension::host::NativeQuota {
+                prlimit: q.prlimit.clone(),
+                address_space_bytes: q.memory_bytes,
+                cpu_seconds: q.cpu_seconds,
+                file_size_bytes: q.file_size_bytes,
+            }
+        }),
         checkpoint_interval: config.runtime.checkpoint_interval,
         audit_denials: config.runtime.audit_denials,
         lease_ms: config.runtime.lease_ms,
         heartbeat_interval_ms: config.runtime.heartbeat_interval_ms,
         extension_dirs: config.extensions.directories.clone(),
         extension_deadline_ms: config.extensions.deadline_ms,
+        extension_startup_ms: config.extensions.startup_ms,
+        extension_preflight_ms: config.extensions.preflight_ms,
+        extension_verify: openaevc::extension::artifact::VerifyLimits {
+            concurrency: config.extensions.verify_concurrency,
+            queue: config.extensions.verify_queue,
+        },
         max_extension_frame: config.extensions.max_frame_bytes,
         max_page: config.runtime.max_page,
+        max_query_response_bytes: config.runtime.max_query_response_bytes,
+        max_event_scan: config.runtime.max_event_scan,
+        // The daemon has no command that invokes an extension-defined operation.
+        offered_operations: vec![],
+        max_namespace_queue: config.runtime.max_namespace_queue,
+        max_blob_total_length: config.runtime.max_blob_total_length,
+        max_inflight_per_principal: config.runtime.max_inflight_per_principal,
+        max_inflight_per_namespace: config.runtime.max_inflight_per_namespace,
+        max_staged_bytes_per_principal: config.runtime.max_staged_bytes_per_principal,
+        staging_window_ms: config.runtime.staging_window_ms,
     };
     let public_key = key.public_key();
     let rt = tokio::task::spawn_blocking(move || {
@@ -254,7 +297,10 @@ async fn run(config: Config, migrate: bool) -> Result<(), String> {
     .map_err(|e| e.to_string())?
     .map_err(|e| e.message)?;
     let rt = Arc::new(rt);
-    tracing::info!(event = "daemon.started", runtime_key = %public_key, instance = %rt.info().runtime_instance);
+    tracing::info!(event = "daemon.started", runtime_key = %public_key, instance = %rt.info().runtime_instance, elapsed_ms = starting.elapsed().as_millis() as u64);
+    for ns in rt.unverified_namespaces().map_err(|e| e.message)? {
+        tracing::warn!(event = "daemon.state_unverified", namespace = %ns, reason = "no genesis: created before v0.2 and not migrated (openaevc-migrate genesis); aggregate state is not integrity-verified");
+    }
 
     let (stop_tx, stop_rx) = watch::channel(false);
     let health = Arc::new(Health::new(stop_rx.clone()));
@@ -430,4 +476,27 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Test builds only (feature `fault-injection`): `OPENAEVCD_TEST_ABORT_AT=<before|after>:<skip>`
+/// aborts the process at the `skip + 1`-th SQLite commit since startup, before or after it is
+/// durable. It only arms the store's existing failpoints; commit ordering is unchanged.
+#[cfg(feature = "fault-injection")]
+fn arm_test_abort(store: &SqliteStore) -> Result<(), String> {
+    use openaevc::store::Failpoint;
+    let Ok(spec) = std::env::var("OPENAEVCD_TEST_ABORT_AT") else {
+        return Ok(());
+    };
+    let bad = || format!("OPENAEVCD_TEST_ABORT_AT={spec:?}: expected <before|after>:<skip>");
+    let (point, skip) = spec.split_once(':').ok_or_else(bad)?;
+    let fp = match point {
+        "before" => Failpoint::BeforeSqliteCommit,
+        "after" => Failpoint::AfterSqliteCommit,
+        _ => return Err(bad()),
+    };
+    let skip = skip.parse().map_err(|_| bad())?;
+    store.set_failpoint_abort(fp);
+    store.set_failpoint_after(Some(fp), skip);
+    tracing::warn!(event = "daemon.test_abort_armed", point, skip);
+    Ok(())
 }

@@ -39,6 +39,26 @@ pub async fn objects_round_trip(cx: &Ctx) -> CaseResult {
             .parse()
             .map_err(|_| "digest")?;
         ensure(openaevc::crypto::sha256(&bytes) == digest, "fixture digest")?;
+        if c["kind"] == "blob_manifest" {
+            // Its golden chunks are not uploaded: the target must decode the manifest and
+            // then refuse it for exactly those chunks, recording nothing (AEVC-XCH-0006).
+            let e = expect_code(
+                import(cx, &ns, digest, bytes).await,
+                ErrorCode::ContentMissing,
+            )?;
+            let mut named = e.object_ids.clone();
+            named.sort();
+            let mut chunks: Vec<String> =
+                serde_json::from_value(c["json"]["body"]["chunks"].clone())
+                    .map_err(|e| e.to_string())?;
+            chunks.sort();
+            chunks.dedup();
+            ensure(
+                named == chunks,
+                format!("{}: CONTENT_MISSING must name the chunks", c["name"]),
+            )?;
+            continue;
+        }
         import(cx, &ns, digest, bytes.clone()).await.c()?;
         let back = ns.root.get_object(digest).await.c()?;
         ensure(
@@ -342,6 +362,8 @@ pub async fn errors(cx: &Ctx) -> CaseResult {
                 entrypoint: "missing".into(),
                 artifact_digest: bogus,
                 approved_host_capabilities: vec![],
+                legacy_external_apply: false,
+                approve_unconfined: true,
             })
             .await
             .err(),
@@ -411,4 +433,134 @@ pub async fn ordering(cx: &Ctx) -> CaseResult {
         text.len() == 30 && text.ends_with('Z'),
         format!("object timestamps must use nine fraction digits: {text}"),
     )
+}
+
+/// AEVC-VER-0006/0007: a request sent at protocol 0.1 is served with 0.1 meaning. A 0.2
+/// command, query or field is refused, and so is a result that would carry an object stamped
+/// 0.2; a 0.1 object is returned unchanged.
+pub async fn version_0_1_requests(cx: &Ctx) -> CaseResult {
+    let ns = cx.namespace().await?;
+    let at_0_1 = |body: Value| {
+        cx.signed_value(&ns.root_key, ns.root_id, Some(ns.id), body, |v| {
+            v["protocol_version"] = json!("0.1.0")
+        })
+    };
+    // A 0.1 request is accepted.
+    cx.target
+        .query_value(at_0_1(json!({"type": "GetNamespace"})))
+        .await
+        .c()?;
+    let pack = ns.root.create_change_pack(PackSpec::default()).await.c()?;
+    let cand = ns.root.seal(pack, 1).await.c()?;
+    // 0.2 query, 0.2 field of a 0.1 query, 0.2 field of a 0.1 command.
+    for (what, body, command) in [
+        (
+            "0.2 query",
+            json!({"type": "GetPackStatus", "pack": pack}),
+            false,
+        ),
+        (
+            "0.2 field",
+            json!({"type": "ListExecutions", "limit": 1}),
+            false,
+        ),
+        (
+            "0.2 command field",
+            json!({"type": "RunVerification", "pack": pack, "generation": 1, "verifier": "org.x.v", "evidence": [], "rerun_of": "inv"}),
+            true,
+        ),
+    ] {
+        let r = if command {
+            cx.target.command_value(at_0_1(body)).await.map(drop)
+        } else {
+            cx.target.query_value(at_0_1(body)).await.map(drop)
+        };
+        expect_code(r, ErrorCode::ProtocolVersionUnsupported)
+            .map_err(|e| format!("{what}: {e}"))?;
+    }
+    // A 0.1 object comes back unchanged.
+    let o = cx
+        .target
+        .query_value(at_0_1(json!({"type": "GetObject", "digest": cand})))
+        .await
+        .c()?;
+    ensure(
+        o["envelope"]["protocol_version"] == json!("0.1.0"),
+        format!("the candidate is a 0.1 object: {o}"),
+    )?;
+    // Evidence carries the runtime-derived `origin` (0.2): never served at 0.1.
+    let ev = ns
+        .root
+        .command(Command::RegisterEvidence {
+            pack,
+            generation: 1,
+            candidate: cand,
+            kind: "org.x.e".into(),
+            payload: Blob {
+                media_type: "text/plain".into(),
+                data: b"v".to_vec(),
+            },
+            schema: None,
+            sources: vec![],
+            extension: None,
+            payload_ref: None,
+        })
+        .await
+        .c()?
+        .result
+        .digest
+        .ok_or("evidence digest")?;
+    let e = expect_code(
+        cx.target
+            .query_value(at_0_1(json!({"type": "GetObject", "digest": ev})))
+            .await,
+        ErrorCode::ProtocolVersionUnsupported,
+    )?;
+    ensure(
+        e.message
+            .contains("cannot be represented under protocol 0.1.0"),
+        format!("explicit refusal expected: {e}"),
+    )?;
+    // At 0.2 the same object is served, stamped 0.2.
+    let o = ns.root.get_object(ev).await.c()?;
+    ensure(
+        o.envelope().protocol_version == PROTOCOL_0_2,
+        "evidence with origin is stamped 0.2.0",
+    )
+}
+
+/// AEVC-VER-0005: an object's stamp is decided by its content. A 0.1 object stamped 0.2 (a
+/// second identity for the same content) and a 0.2 kind stamped 0.1 are both refused.
+pub async fn version_stamp(cx: &Ctx) -> CaseResult {
+    let ns = cx.namespace().await?;
+    let blob = json!({"media_type": "text/plain", "data": "aGk"});
+    for (kind, body, stamp) in [
+        ("blob", blob.clone(), "0.2.0"),
+        (
+            "blob_manifest",
+            json!({"total_length": 1, "chunk_size": 65536, "chunks": [openaevc::crypto::sha256(b"x")], "content_digest": openaevc::crypto::sha256(b"x")}),
+            "0.1.0",
+        ),
+    ] {
+        let env = json!({"kind": kind, "protocol_version": stamp, "namespace": ns.id, "created_seq": 0, "creator": ns.root_id, "body": body});
+        let bytes = openaevc::canonical::encode(&env).map_err(|e| e.to_string())?;
+        let digest = openaevc::crypto::sha256(&bytes);
+        let v = cx.signed_value(
+            &ns.root_key,
+            ns.root_id,
+            Some(ns.id),
+            json!({"type": "PutImmutableObject", "digest": digest, "bytes": b64::encode(&bytes)}),
+            |_| {},
+        );
+        let e = expect_code(
+            cx.target.command_value(v).await,
+            ErrorCode::CanonicalEncodingError,
+        )
+        .map_err(|e| format!("{kind} stamped {stamp}: {e}"))?;
+        ensure(
+            e.message.contains("must be stamped protocol"),
+            format!("{kind}: {e}"),
+        )?;
+    }
+    Ok(())
 }

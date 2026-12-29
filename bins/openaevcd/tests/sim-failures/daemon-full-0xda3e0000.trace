@@ -1,0 +1,14 @@
+seed 0xda3e0000
+daemon did not start within 60 s
+
+   0 a0 N0 Create                      want OK                     got OK (191 ms)
+     kill in flight: first Internal
+   1 a1 N1 Create                      want OK                     got OK  [killed in flight, resent] (849 ms)
+   2 a0 N1 AddWork P0 eg=1             want OK                     got OK (303 ms)
+   3 a1 N0 Promote P0 g=1              want NotQualified           got NotQualified (4 ms)
+   4 a2 N1 AddWork P0 eg=1             want StaleGeneration        got StaleGeneration (3 ms)
+   5 a2 N0 Qualify P0 g=1              want InvalidTransition      got InvalidTransition (4 ms)
+   6 a0 N0 Promote P0 g=1              want NotQualified           got NotQualified (4 ms)
+   7 a1 N0 AddWork P0 eg=2             want StaleGeneration        got StaleGeneration (3 ms)
+   8 a0 N0 Quarantine P0               want OK                     got OK (206 ms)
+   9 N1 replay of an accepted envelope

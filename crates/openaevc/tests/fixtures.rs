@@ -22,24 +22,29 @@ impl AuthorityView for View {
     fn roots(&self) -> &[PrincipalId] {
         &self.roots
     }
-    fn principal(&self, id: &PrincipalId) -> Option<Principal> {
-        self.principals.iter().find(|p| &p.id == id).cloned()
+    fn principal(&self, id: &PrincipalId) -> Result<Option<Principal>, ProtocolError> {
+        Ok(self.principals.iter().find(|p| &p.id == id).cloned())
     }
-    fn grant(&self, d: &Digest) -> Option<SignedGrant> {
-        self.grants
+    fn grant(&self, d: &Digest) -> Result<Option<SignedGrant>, ProtocolError> {
+        Ok(self
+            .grants
             .iter()
             .find(|(x, _)| x == d)
-            .map(|(_, g)| g.clone())
+            .map(|(_, g)| g.clone()))
     }
-    fn grants_for_subject(&self, s: &PrincipalId) -> Vec<(Digest, SignedGrant)> {
-        self.grants
+    fn grants_for_subject(
+        &self,
+        s: &PrincipalId,
+    ) -> Result<Vec<(Digest, SignedGrant)>, ProtocolError> {
+        Ok(self
+            .grants
             .iter()
             .filter(|(_, g)| &g.body.subject == s)
             .cloned()
-            .collect()
+            .collect())
     }
-    fn is_revoked(&self, id: &GrantId) -> bool {
-        self.revoked.contains(id)
+    fn is_revoked(&self, id: &GrantId) -> Result<bool, ProtocolError> {
+        Ok(self.revoked.contains(id))
     }
 }
 
@@ -111,6 +116,7 @@ fn authorization_matrix() {
                 principal,
                 action: c["action"].as_str().unwrap(),
                 resource: resource.as_ref(),
+                pack: None,
             },
         );
         match (c["expect"].as_str().unwrap(), got) {

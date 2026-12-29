@@ -1,0 +1,61 @@
+{
+  "description": "Typed operations every SDK must expose (step 5 SDK parity). Names follow each language's convention: snake_case (Rust, Python), camelCase (TypeScript), PascalCase (Go); `overrides` gives a different name where needed. Every SDK also has generic command/query, so any protocol operation is reachable; this list is the typed surface. Checked by tooling/release-check/sdk_parity.py.",
+  "operations": [
+    "create_namespace",
+    "register_principal",
+    "issue_grant",
+    "register_extension",
+    "register_provider",
+    "create_change_pack",
+    "get_change_pack",
+    "add_work_unit",
+    "start_execution",
+    "heartbeat",
+    "submit_effect",
+    "complete_execution",
+    "seal",
+    "run_verification",
+    "run_evaluation",
+    "refresh_qualification",
+    "promote",
+    "create_baseline",
+    "get_object",
+    "put_object",
+    "list_change_packs",
+    "get_pack_status",
+    "get_operation_status",
+    "list_event_page",
+    "list_evidence_references",
+    "list_pack_results",
+    "list_generations",
+    "list_receipts",
+    "list_baselines",
+    "compare_baselines",
+    "upload",
+    "download"
+  ],
+  "overrides": {
+    "python": {
+      "upload": "upload_file"
+    }
+  },
+  "sources": {
+    "rust": [
+      "sdk/rust/src/lib.rs",
+      "sdk/rust/src/chunked.rs"
+    ],
+    "python": [
+      "sdk/python/openaevc/client.py",
+      "sdk/python/openaevc/chunked.py"
+    ],
+    "typescript": [
+      "sdk/typescript/src/client.ts",
+      "sdk/typescript/src/chunked.ts"
+    ],
+    "go": [
+      "sdk/go/client.go",
+      "sdk/go/chunked.go",
+      "sdk/go/typed.go"
+    ]
+  }
+}

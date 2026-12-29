@@ -6,6 +6,8 @@
 //! * `verification.<kind>.status` = `"PASS" | "FAIL" | "INCONCLUSIVE" | "ERROR"`
 //! * `evaluation.<kind>.verdict` = `"ALLOW" | "WARN" | "DENY" | "UNKNOWN"`
 //! * `evidence.<kind>.count` = number of candidate-bound evidence objects of that kind
+//! * `evidence.<kind>.producers` = set of their producing principals *(v0.2)*
+//! * `evidence.<kind>.host_count` = how many came from a host invocation *(v0.2)*
 //!
 //! A missing fact makes every comparison false except `ne` (which is `not eq`).
 #![forbid(unsafe_code)]
@@ -30,6 +32,17 @@ pub fn evaluation_fact(kind: &str) -> String {
 
 pub fn evidence_fact(kind: &str) -> String {
     format!("evidence.{kind}.count")
+}
+
+/// *(v0.2)* Set of the principals that produced candidate-bound evidence of `kind`.
+pub fn evidence_producers_fact(kind: &str) -> String {
+    format!("evidence.{kind}.producers")
+}
+
+/// *(v0.2)* Number of candidate-bound evidence objects of `kind` the runtime itself obtained
+/// from a host invocation (`origin: HOST_INVOCATION`).
+pub fn evidence_host_count_fact(kind: &str) -> String {
+    format!("evidence.{kind}.host_count")
 }
 
 fn int(f: &Facts, name: &str) -> Option<i64> {
@@ -89,6 +102,19 @@ pub fn evaluate(
     (outcome, rules)
 }
 
+/// A fact a policy may reference. `aevc.` facts are reserved for the runtime and v0.2 defines
+/// none: in particular there is no clock or time fact, so a policy naming one is refused rather
+/// than evaluated against an absent fact (AEVC-POL-0010).
+fn fact_name(f: &str) -> Result<(), ProtocolError> {
+    names::validate_namespaced(f)?;
+    if names::is_reserved(f) {
+        return Err(err::invalid(format!(
+            "policy references {f}: aevc. facts are reserved and policy has no clock or time facts"
+        )));
+    }
+    Ok(())
+}
+
 fn validate_expr(e: &Expr, depth: usize) -> Result<(), ProtocolError> {
     if depth > MAX_DEPTH {
         return Err(err::invalid("policy expression nests too deeply"));
@@ -96,13 +122,11 @@ fn validate_expr(e: &Expr, depth: usize) -> Result<(), ProtocolError> {
     match e {
         Expr::All(v) | Expr::Any(v) => v.iter().try_for_each(|x| validate_expr(x, depth + 1)),
         Expr::Not(x) => validate_expr(x, depth + 1),
-        Expr::Eq(c) | Expr::Ne(c) => names::validate_namespaced(&c.fact),
-        Expr::Lt(c) | Expr::Le(c) | Expr::Gt(c) | Expr::Ge(c) => {
-            names::validate_namespaced(&c.fact)
-        }
-        Expr::In(c) => names::validate_namespaced(&c.fact),
-        Expr::Contains(c) => names::validate_namespaced(&c.fact),
-        Expr::Exists(c) => names::validate_namespaced(&c.fact),
+        Expr::Eq(c) | Expr::Ne(c) => fact_name(&c.fact),
+        Expr::Lt(c) | Expr::Le(c) | Expr::Gt(c) | Expr::Ge(c) => fact_name(&c.fact),
+        Expr::In(c) => fact_name(&c.fact),
+        Expr::Contains(c) => fact_name(&c.fact),
+        Expr::Exists(c) => fact_name(&c.fact),
         Expr::Verifier(c) => names::validate_namespaced(&c.kind),
         Expr::Evaluator(c) => names::validate_namespaced(&c.kind),
         Expr::Evidence(c) => names::validate_namespaced(&c.kind),

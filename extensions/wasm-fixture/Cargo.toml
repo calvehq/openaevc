@@ -1,0 +1,20 @@
+[package]
+name = "openaevc-ext-wasm-fixture"
+description = "OpenAEVC T1 (WASM) runner conformance fixture: a guest module for wasm32-unknown-unknown."
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+openaevc = { path = "../../crates/openaevc", default-features = false }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"

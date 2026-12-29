@@ -5,9 +5,9 @@ use std::sync::Arc;
 
 use crate::crypto::{Domain, Signer};
 use crate::protocol::{
-    err, Baseline, Blob, Candidate, Digest, ErrorCode, EvaluationResult, Evidence,
-    ExtensionManifest, JournalCheckpoint, ObjectEnvelope, ObjectKind, Observation, PolicyDecision,
-    PolicyDocument, PromotedPack, PromotionRecord, ProtocolError, Receipt, Revocation, SignedGrant,
+    err, Baseline, Candidate, Digest, ErrorCode, EvaluationResult, Evidence, ExtensionManifest,
+    JournalCheckpoint, ObjectEnvelope, ObjectKind, Observation, PolicyDecision, PolicyDocument,
+    PromotedPack, PromotionRecord, ProtocolError, Receipt, Revocation, SignedGrant,
     VerificationResult, SUPPORTED_PROTOCOL,
 };
 use serde::de::DeserializeOwned;
@@ -49,10 +49,39 @@ fn strict<T: Serialize + DeserializeOwned>(v: &serde_json::Value) -> Result<T, P
         .map_err(|e| ProtocolError::new(ErrorCode::InvalidArgument, format!("object body: {e}")))
 }
 
+/// `strict::<Blob>` without copying the data, which for a chunk is megabytes. A Blob has
+/// exactly two required fields, so the strict round trip holds exactly when the body has the
+/// keys `media_type` and `data` and nothing else, both are strings, and `data` decodes. The
+/// unpadded base64url decoder accepts only the canonical spelling, so decoding is the
+/// round-trip check. `data` is decoded slice by slice into a fixed buffer.
+fn blob_body(v: &serde_json::Value) -> Result<(), ProtocolError> {
+    use base64::Engine;
+    use serde_json::Value;
+    let bad = |m: &str| ProtocolError::new(ErrorCode::InvalidArgument, format!("object body: {m}"));
+    let o = v
+        .as_object()
+        .ok_or_else(|| bad("a blob body is an object"))?;
+    let (Some(Value::String(_)), Some(Value::String(data)), 2) =
+        (o.get("media_type"), o.get("data"), o.len())
+    else {
+        return Err(bad(
+            "a blob body has exactly the string fields media_type and data",
+        ));
+    };
+    // 64 KiB of text per slice: a multiple of 4, so every slice but the last decodes alone.
+    let mut buf = [0u8; 49_152];
+    for part in data.as_bytes().chunks(65_536) {
+        base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode_slice(part, &mut buf)
+            .map_err(|e| bad(&format!("data: {e}")))?;
+    }
+    Ok(())
+}
+
 /// Validates an envelope body against the schema of its kind.
 pub fn validate_body(kind: ObjectKind, body: &serde_json::Value) -> Result<(), ProtocolError> {
     match kind {
-        ObjectKind::Blob => strict::<Blob>(body).map(drop),
+        ObjectKind::Blob => blob_body(body),
         ObjectKind::CapabilityGrant => strict::<SignedGrant>(body).map(drop),
         ObjectKind::Revocation => strict::<Revocation>(body).map(drop),
         ObjectKind::PolicyDocument => strict::<PolicyDocument>(body).map(drop),
@@ -68,6 +97,10 @@ pub fn validate_body(kind: ObjectKind, body: &serde_json::Value) -> Result<(), P
         ObjectKind::Receipt => strict::<Receipt>(body).map(drop),
         ObjectKind::Baseline => strict::<Baseline>(body).map(drop),
         ObjectKind::JournalCheckpoint => strict::<JournalCheckpoint>(body).map(drop),
+        ObjectKind::HostCallTranscript => {
+            strict::<crate::protocol::HostCallTranscript>(body)?.validate()
+        }
+        ObjectKind::BlobManifest => strict::<crate::protocol::BlobManifest>(body)?.validate(),
     }
 }
 
@@ -116,6 +149,20 @@ impl ImmutableObject {
             ));
         }
         validate_body(env.kind, &env.body)?;
+        // One valid stamp per content (AEVC-VER-0005): a 0.1 stamp cannot carry 0.2 content, and
+        // 0.1 content cannot gain a second identity under a 0.2 stamp.
+        let required = crate::protocol::compat::object_version(env.kind, &env.body);
+        if env.protocol_version != required {
+            let why = crate::protocol::compat::object_feature_0_2(env.kind, &env.body).map_or_else(
+                || "it uses only protocol 0.1 content".to_owned(),
+                |f| format!("it uses {f}"),
+            );
+            return Err(err::encoding(format!(
+                "a {} object must be stamped protocol {required}, not {}: {why}",
+                env.kind.as_str(),
+                env.protocol_version
+            )));
+        }
         if !env
             .signatures
             .windows(2)
@@ -164,6 +211,13 @@ impl ImmutableObject {
             | ObjectKind::ExtensionManifest
             | ObjectKind::Receipt
             | ObjectKind::JournalCheckpoint => vec![],
+            ObjectKind::BlobManifest => self.body::<crate::protocol::BlobManifest>()?.chunks,
+            ObjectKind::HostCallTranscript => self
+                .body::<crate::protocol::HostCallTranscript>()?
+                .content_refs()
+                .into_iter()
+                .map(|(_, d)| d)
+                .collect(),
             ObjectKind::CapabilityGrant => self
                 .body::<SignedGrant>()?
                 .body
@@ -183,6 +237,7 @@ impl ImmutableObject {
                             .chain(&p.inputs)
                             .copied()
                             .chain(p.extension.as_ref().map(|x| x.manifest_digest))
+                            .chain(p.host_call_transcript)
                     })
                     .collect()
             }
@@ -247,10 +302,38 @@ mod tests {
     use crate::protocol::{ErrorCode, ObjectKind};
     use serde_json::json;
 
+    proptest::proptest! {
+        /// The copy-free Blob check accepts exactly what the strict typed round trip accepts.
+        #[test]
+        fn blob_body_agrees_with_the_strict_round_trip(
+            data in proptest::collection::vec(proptest::num::u8::ANY, 0..200_000),
+            cut in 0usize..8,
+            tail in "[A-Za-z0-9_=+/ -]{0,3}",
+            extra in proptest::bool::ANY,
+            media in proptest::bool::ANY,
+        ) {
+            let mut text = crate::protocol::b64::encode(&data);
+            text.truncate(text.len().saturating_sub(cut));
+            text.push_str(&tail);
+            let mut body = json!({"data": text});
+            if media {
+                body["media_type"] = json!("application/octet-stream");
+            }
+            if extra {
+                body["size"] = json!(1);
+            }
+            proptest::prop_assert_eq!(
+                blob_body(&body).is_ok(),
+                strict::<crate::protocol::Blob>(&body).is_ok(),
+                "{}", body
+            );
+        }
+    }
+
     fn env(kind: ObjectKind, body: serde_json::Value) -> ObjectEnvelope {
         ObjectEnvelope {
             kind,
-            protocol_version: crate::protocol::PROTOCOL_VERSION,
+            protocol_version: crate::protocol::compat::object_version(kind, &body),
             namespace: "ns_agjdus24nvyadaareizuivlgo4".parse().unwrap(),
             id: None,
             created_seq: 1,
@@ -299,6 +382,24 @@ mod tests {
             json!({"media_type": "a", "data": "aGk", "x": 1}),
         );
         assert!(ImmutableObject::build(extra).is_err());
+    }
+
+    #[test]
+    fn the_stamp_is_decided_by_content() {
+        let mut e = blob();
+        e.protocol_version = crate::protocol::PROTOCOL_0_2;
+        let err = ImmutableObject::build(e).unwrap_err();
+        assert_eq!(err.code, ErrorCode::CanonicalEncodingError, "{err}");
+        assert!(
+            err.message.contains("must be stamped protocol 0.1.0"),
+            "{err}"
+        );
+        let manifest = json!({"total_length": 1, "chunk_size": 65_536, "chunks": [crate::crypto::sha256(b"x")], "content_digest": crate::crypto::sha256(b"x")});
+        let mut m = env(ObjectKind::BlobManifest, manifest);
+        assert_eq!(m.protocol_version, crate::protocol::PROTOCOL_0_2);
+        m.protocol_version = crate::protocol::PROTOCOL_0_1;
+        let err = ImmutableObject::build(m).unwrap_err();
+        assert!(err.message.contains("kind blob_manifest"), "{err}");
     }
 
     #[test]

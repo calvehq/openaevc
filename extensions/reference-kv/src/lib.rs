@@ -165,6 +165,7 @@ pub fn expect(effects: &[AppliedEffect], config: &Value) -> Result<VerifyOutput,
         },
         findings: vec![finding],
         facts: facts(effects),
+        remediation_subject_digest: None,
     })
 }
 
@@ -240,6 +241,7 @@ pub fn compose(members: &[ComposeMember], edges: &[CompositionEdge]) -> ComposeO
         valid: conflicts.is_empty(),
         conflicts,
         facts: f,
+        pairs: vec![],
     }
 }
 
@@ -293,6 +295,8 @@ mod tests {
                 execution: "exe_agjdus24nvyadaareizuivlgo4".parse().unwrap(),
                 runtime_instance: "rti_agjdus24nvyadaareizuivlgo4".parse().unwrap(),
                 inputs: vec![],
+                host_call_transcript: None,
+                legacy_external_apply: false,
             },
         }
     }

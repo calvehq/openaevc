@@ -103,7 +103,7 @@ pub async fn register_extension<C: OpenAevcClient>(
 ) -> Result<Digest> {
     let digest = openaevc::crypto::sha256(&std::fs::read(dir.join(name))?);
     Ok(
-        c.register_extension(name, digest, vec![HostCapability::ResourceRead])
+        c.register_extension(name, digest, vec![HostCapability::ResourceRead], true)
             .await?,
     )
 }

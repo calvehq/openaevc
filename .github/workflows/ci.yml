@@ -43,7 +43,9 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
+      # The frozen-release compatibility tests extract the v0.1.x tags (`git archive`).
       - uses: actions/checkout@v7
+        with: { fetch-depth: 0, fetch-tags: true }
       - run: rustup show
       # Scenario J drives the daemon from every SDK.
       - uses: actions/setup-node@v7
@@ -54,8 +56,19 @@ jobs:
         with: { go-version: "1.24" }
       - run: cargo build --workspace --locked
       # Includes the conformance suite: the reference runtime must pass FULL in-process.
-      - run: cargo test --workspace --locked
-      - run: cargo test -p openaevc --all-features --locked
+      # --no-fail-fast: one failing test binary must not hide the others' results.
+      # Evidence: daemon logs and the frozen-client classification (including any
+      # EXPECTED_HISTORICAL_CLIENT_FAILURE), kept whether the tests pass or fail.
+      - run: cargo test --workspace --locked --no-fail-fast
+        env: { OPENAEVC_DAEMON_LOG_DIR: "${{ runner.temp }}/evidence" }
+      - run: cargo test -p openaevc --all-features --locked --no-fail-fast
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: test-evidence-${{ matrix.os }}
+          path: ${{ runner.temp }}/evidence
+          if-no-files-found: warn
+          retention-days: 90
 
   sdk:
     runs-on: ubuntu-latest

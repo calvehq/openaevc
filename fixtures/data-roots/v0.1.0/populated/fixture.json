@@ -1,0 +1,15 @@
+{
+  "written_by": "openaevc 0.1.0 (5720d3e), rusqlite 0.37",
+  "clock_unix_nanos": 1735689600000000000,
+  "namespace": "ns_agkb6kl4ab767pv4zcubcej77a",
+  "owner_seed": "1111111111111111111111111111111111111111111111111111111111111111",
+  "owner": "pri_agkb6kl4ab7gbnyj54pcmiyjmi",
+  "member_seed": "2222222222222222222222222222222222222222222222222222222222222222",
+  "member": "pri_agkb6kl4ab75xd3tsctjarhfa4",
+  "kept_grant": "grt_agkb6kl4ab6w3jd4yhbtzzza6u",
+  "revoked_grant": "grt_agkb6kl4ab4unpallgwa3ppe6y",
+  "open_pack": "cpk_agkb6kl4abyktfvcsfcoewnlia",
+  "promoted_pack": "cpk_agkb6kl4ab4d3ecpdfxy4lwmgm",
+  "promoted": "sha256:7f9a064a24ef56dc3ef1850ad3c33b914050b71dad04e0f116f69f47407a4954",
+  "baseline_receipt": "sha256:6329e98a9034ca61cb2651ef673cb610423a3c7d11b7903404210202fe17b28b"
+}

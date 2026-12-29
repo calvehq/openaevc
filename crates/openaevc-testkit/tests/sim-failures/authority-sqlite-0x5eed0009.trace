@@ -1,0 +1,81 @@
+seed 0x5eed0009
+step 77: Submit X0 c=Some("1"): model expects CapabilityExpired, runtime answered ExecutionLost: execution exe_agkb6kockn72hmcy6w7rbrnyoq was lost; start a new attempt
+
+   0 a2 Create                       want Forbidden              got Forbidden
+   1 a1 Create                       want Forbidden              got Forbidden
+   2 a1 Create                       want Forbidden              got Forbidden
+   3 a0 Create                       want Forbidden              got Forbidden
+   4 a1 Create                       want Forbidden              got Forbidden
+   5    Advance 6003 ms
+   6    Advance 12000 ms
+   7 a1 Create                       want Forbidden              got Forbidden
+   8 a2 Create                       want Forbidden              got Forbidden
+   9 a2 Create                       want Forbidden              got Forbidden
+  10 a0 Create                       want Forbidden              got Forbidden
+  11 a0 Create                       want Forbidden              got Forbidden
+  12 a0 Create                       want Forbidden              got Forbidden
+  13 a0 Create                       want Forbidden              got Forbidden
+  14 a2 Create                       want Forbidden              got Forbidden
+  15 a0 Create                       want Forbidden              got Forbidden
+  16 a1 Create                       want Forbidden              got Forbidden
+  17 a0 Create                       want Forbidden              got Forbidden
+  18 a1 Delegate a1/G1 -> p4 ["changepack.*", "execution.start", "execution.cancel", "kv.write", "namespace.read", "verification.run", "baseline.create", "evidence.append", "grant.issue", "grant.revoke"] d=0 ttl=6001 want OK                     got OK
+  19 a1 Create                       want OK                     got OK
+  20 a1 AddWork P0 eg=1              want OK                     got OK
+  21 a2 Create                       want Forbidden              got Forbidden
+  22 a0 Create                       want Forbidden              got Forbidden
+  23 a0 Seal P0 eg=2                 want Forbidden              got Forbidden
+  24 a1 Start P0 eg=2                want OK                     got OK  [crash AfterSqliteCommit, resent]
+  25 a0 Reopen P0 eg=1               want Forbidden              got Forbidden
+  26 a0 AddWork P0 eg=2              want Forbidden              got Forbidden
+  27 a2 Reopen P0 eg=2               want Forbidden              got Forbidden
+  28    Advance 12000 ms
+  29 a1 Heartbeat X0 g=2             want CapabilityExpired      got CapabilityExpired
+  30 a2 AddWork P0 eg=2              want Forbidden              got Forbidden
+  31 a2 AddWork P0 eg=2              want Forbidden              got Forbidden
+  32 a0 Quarantine P0                want OK                     got OK
+  33 a1 Promote P0 g=3               want CapabilityExpired      got CapabilityExpired
+  34 replay of an accepted envelope
+  35 a1 Release P0                   want OK                     got OK  [crash AfterSqliteCommit, resent]
+  36 a0 Quarantine P0                want OK                     got OK
+  37 a2 Reopen P0 eg=2               want Forbidden              got Forbidden
+  38 a2 Create                       want Forbidden              got Forbidden
+  39 a0 AddWork P0 eg=2              want Forbidden              got Forbidden
+  40 a1 Heartbeat X0 g=2             want CapabilityExpired      got CapabilityExpired
+  41 a1 Release P0                   want OK                     got OK  [crash AfterSqliteCommit, resent]
+  42 a0 Promote P0 g=2               want Forbidden              got Forbidden
+  43 a1 Submit X0 a=Some("2")        want CapabilityExpired      got CapabilityExpired
+  44 a1 Quarantine P0                want OK                     got OK
+  45 a1 Release P0                   want OK                     got OK  [crash AfterSqliteCommit, resent]
+  46 a0 AddWork P0 eg=2              want Forbidden              got Forbidden
+  47 replay of an accepted envelope
+  48    Advance 6003 ms
+  49 a0 Qualify P0 g=2               want Forbidden              got Forbidden
+  50 a1 Submit X0 a=Some("2")        want CapabilityExpired      got CapabilityExpired
+  51 replay of an accepted envelope
+  52 a1 Heartbeat X0 g=2             want CapabilityExpired      got CapabilityExpired
+  53 a0 Delegate a1/G1 -> p3 ["changepack.*", "execution.start", "execution.cancel", "kv.write", "namespace.read", "object.read", "evidence.append", "grant.issue", "grant.revoke"] d=1 ttl=60001 packs=["P0"] want OK                     got OK
+  54 a2 Reopen P0 eg=2               want Forbidden              got Forbidden
+  55 a1 Submit X0 a=None             want CapabilityExpired      got CapabilityExpired
+  56 a1 Complete X0                  want CapabilityExpired      got CapabilityExpired
+  57 a1 Submit X0 c=Some("1")        want CapabilityExpired      got CapabilityExpired
+  58 a2 AddWork P0 eg=2              want Forbidden              got Forbidden
+  59 a0 Promote P0 g=2               want NotQualified           got NotQualified
+  60 a2 Reopen P0 eg=2               want Forbidden              got Forbidden
+  61 a2 Reopen P0 eg=2               want Forbidden              got Forbidden
+  62 a2 AddWork P0 eg=2              want Forbidden              got Forbidden
+  63 a2 Gate kv.expect=PASS          want OK                     got OK
+  64 a1 Submit X0 a=Some("1")        want CapabilityExpired      got CapabilityExpired
+  65 a2 Abandon P0 eg=2              want Forbidden              got Forbidden
+  66 a1 Complete X0                  want CapabilityExpired      got CapabilityExpired
+  67 replay of an accepted envelope
+  68 replay of an accepted envelope
+  69 a0 Quarantine P0                want OK                     got OK
+  70 a2 Release P0                   want OK                     got OK
+  71 a2 Seal P0 eg=2                 want Forbidden              got Forbidden
+  72 a0 AddWork P0 eg=2              want OK                     got OK
+  73 a2 Delegate a2/G2 -> p4 ["execution.start", "execution.cancel", "namespace.read", "verification.run", "baseline.create", "evidence.append", "grant.issue"] d=0 ttl=60001 packs=["P0"] want OK                     got OK
+  74 a1 Reopen P0 eg=3               want CapabilityExpired      got CapabilityExpired
+  75    Advance 3000 ms
+  76 a0 Start P0 eg=3                want OK                     got OK
+  77 a1 Submit X0 c=Some("1")        want CapabilityExpired      got ExecutionLost

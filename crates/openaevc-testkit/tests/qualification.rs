@@ -95,6 +95,7 @@ fn verification_requires_a_sealed_current_generation() {
             verifier: "kv.expect".into(),
             config: None,
             evidence: vec![],
+            rerun_of: None,
         })
         .unwrap_err();
     assert_eq!(e.code, ErrorCode::StaleGeneration);
@@ -220,6 +221,7 @@ fn pack_policies_add_gates_on_top_of_mandatory_ones() {
             schema: None,
             sources: vec![],
             extension: None,
+            payload_ref: None,
         })
         .unwrap();
     assert_eq!(
@@ -256,6 +258,7 @@ fn scenario_b_reopen_invalidates_evidence() {
         .cmd(Command::ReopenChangePack {
             pack,
             expected_generation: gen_n,
+            baseline_context: None,
         })
         .unwrap();
     h.run(
@@ -288,6 +291,7 @@ fn scenario_b_reopen_invalidates_evidence() {
             schema: None,
             sources: vec![],
             extension: None,
+            payload_ref: None,
         })
         .unwrap_err();
     assert_eq!(e.code, ErrorCode::EvidenceInvalid);
@@ -319,6 +323,8 @@ fn scenario_h_malicious_extensions_fail_closed_and_runtime_stays_healthy() {
             entrypoint: Extensions::entrypoint(name),
             artifact_digest: ext.digest(name),
             approved_host_capabilities: vec![],
+            legacy_external_apply: false,
+            approve_unconfined: true,
         })
         .unwrap_err();
     assert_eq!(e.code, ErrorCode::ExtensionIncompatible);

@@ -1,0 +1,19 @@
+{
+  "written_by": "openaevc 0.1.0 (5720d3e), rusqlite 0.37, git archive v0.1.0 + fact-flood-mode.patch, Durability::Normal",
+  "clock_unix_nanos": 1735689600000000000,
+  "namespace": "ns_agkb6kl4ab7ahcnr4i7nfkyedy",
+  "owner_seed": "5555555555555555555555555555555555555555555555555555555555555555",
+  "owner": "pri_agkb6kl4ab3upcupxrcuwfqxxq",
+  "kv_digest": "sha256:b3b0385b35ef9ba49c709b90423bc1dfb8ed7bb52723a87734d816de3b66fd50",
+  "fact_flood_digest": "sha256:09df76a1ad8925336eebc2c60dd518331131988efd7644a26103a6d6a86ba084",
+  "earlier_pack": "cpk_agkb6kl4ab677j34rxs35zthkm",
+  "earlier_promoted": "sha256:29dd22e8391fd26d49f850d840187cbb7a80b6be51b41905678ad920cebcf5f1",
+  "pack": "cpk_agkb6kl4ab5ezjpqvarkx3noim",
+  "pack_generation": 1,
+  "pack_state": "QUALIFIED",
+  "candidate": "sha256:add2406207cc5c2bbcc2ed3e1886fc76759e11fd1f3d9d828537ee705af77c68",
+  "facts": 1025,
+  "verification": "sha256:7d2a7808a18a231d4153678cd8781396a7e76dc98cca9ab4a12021175381b91a",
+  "qualification": "QUALIFIED",
+  "events": 23
+}

@@ -1,0 +1,13 @@
+seed 0x0
+exhaustive exploration
+
+schedule [1, 0, 1, 1, 0, 0, 0, 1, 0]: step 4: Submit X0 b=Some("2"): model expects OK, runtime answered ExtensionFailed: extension did not start (send hello) within its startup budget
+   0 a0 Create                       want OK                     got OK
+     a1 Read P0 -> 1
+     a0 Read P0 -> 1
+   1 a1 AddWork P0 eg=1              want OK                     got OK
+   2 a1 Start P0 eg=2                want OK                     got OK
+   3 a0 AddWork P0 eg=1              want StaleGeneration        got StaleGeneration
+     a0 Start skipped (nothing of its own to act on)
+     a0 Submit("a", "1") skipped (nothing of its own to act on)
+   4 a1 Submit X0 b=Some("2")        want OK                     got ExtensionFailed

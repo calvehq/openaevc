@@ -3,12 +3,14 @@
 
 Resource `tally.mark`, effect `tally.add {"item": str}` (requires action `tally.write`), verifier
 `tally.contains {"item": str}`. The `openaevc` package (sdk/python) must be importable; the
-runtime starts extensions with a cleared environment, so place it next to this file.
+runtime starts extensions with a cleared environment, so place it next to this file. The
+runtime runs a verified copy of this file (AEVC-EXT-0021) with the extension directory as the
+working directory, so that directory, not this file's location, is where the package is found.
 """
 import os
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.getcwd())
 
 from openaevc.extension import Extension, ExtensionError, artifact_digest, contract_range, serve, version_range  # noqa: E402
 

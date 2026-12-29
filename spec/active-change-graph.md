@@ -20,6 +20,8 @@ Work units are generic (`kind` is as namespaced name); consumers may present the
 
 **AEVC-ACG-0002** Dependencies may cross packs. Adding an edge that would close a cycle in the wait graph MUST fail with `DEPENDENCY_CYCLE`, reporting the minimal cycle through the new edge.
 
+**AEVC-ACG-0004** *(v0.2, DEV-18 (h))* A new command adding an edge that already exists (same `from`, `to` and `kind`) fails with `ALREADY_EXISTS`, without a new generation, an authoritative event or any other state change. An identical-envelope retry of the command that added the edge returns its original receipt (AEVC-AUTH-0006).
+
 **AEVC-ACG-0003** A dependency on a work unit is satisfied when it is `COMPLETED`; on a pack when the pack is `SEALED`, `QUALIFIED` or `PROMOTED`. A work unit is _ready_ when it is `OPEN`, its pack is `OPEN`, it has no active execution, and every node it or its pack waits on is satisfied. `GetBlockedWork` reports each unsatisfied node with a reason.
 
 Queries: `GetActiveChangeGraph` (whole Namespace or one pack's subgraph), `GetNode`, `GetDependencyClosure` (transitive dependencies, or dependents with `reverse`), `GetAffectedNodes` (everything downstream), `GetReadyWork`, `GetBlockedWork`.

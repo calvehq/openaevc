@@ -146,3 +146,30 @@ fn object_payload_travels_outside_the_signed_envelope() {
         ErrorCode::InvalidArgument
     );
 }
+
+/// AEVC-EVT-0007: a protocol-0.2 subscription resuming past the journal head is refused, never
+/// left waiting; a 0.1 subscription keeps its meaning.
+#[test]
+fn a_0_2_subscription_ahead_of_the_head_is_refused() {
+    let h = Harness::new();
+    let root = Identity::generate();
+    let ns = h.create_namespace(&root);
+    let head = h.events(&root, ns).last().unwrap()["sequence"]
+        .as_u64()
+        .unwrap();
+    let c = h.client(&root, ns);
+    let at = |after| Query::ListEvents {
+        after,
+        limit: None,
+        kinds: vec![],
+    };
+    let e =
+        h.rt.subscribe(c.query_envelope(at(head + 5)), vec![])
+            .unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidArgument);
+    h.rt.subscribe(c.query_envelope(at(head)), vec![]).unwrap();
+    let mut env = c.query_envelope(at(head + 5));
+    env.protocol_version = PROTOCOL_0_1;
+    let mut sub = h.rt.subscribe(c.resign(env), vec![]).unwrap();
+    assert!(h.rt.poll(&mut sub, 10).unwrap().is_empty());
+}

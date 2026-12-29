@@ -84,7 +84,11 @@ fn scenario_g_efficient_exchange_and_independent_validation() {
 
     let c0 = a
         .client(&ra, na)
-        .query(Query::GetBaselineClosure { baseline: b0_id })
+        .query(Query::GetBaselineClosure {
+            baseline: b0_id,
+            after: None,
+            limit: None,
+        })
         .unwrap();
     let c0 = digests(&c0["objects"]);
     assert!(c0.contains(&b0.result.digest.unwrap()));
@@ -102,7 +106,11 @@ fn scenario_g_efficient_exchange_and_independent_validation() {
     // B later wants B1: only B1-specific objects travel.
     let c1 = digests(
         &a.client(&ra, na)
-            .query(Query::GetBaselineClosure { baseline: b1_id })
+            .query(Query::GetBaselineClosure {
+                baseline: b1_id,
+                after: None,
+                limit: None,
+            })
             .unwrap()["objects"],
     );
     let sent1 = sync((&a, &ra, na), (&b, &rb, nb), &c1);
@@ -168,13 +176,21 @@ fn closures_contain_only_what_the_root_requires() {
     );
     let closure = digests(
         &h.client(&root, ns)
-            .query(Query::GetBaselineClosure { baseline: b1 })
+            .query(Query::GetBaselineClosure {
+                baseline: b1,
+                after: None,
+                limit: None,
+            })
             .unwrap()["objects"],
     );
     assert!(!closure.contains(&p[3]));
     let pack3 = digests(
         &h.client(&root, ns)
-            .query(Query::GetPackClosure { digest: p[3] })
+            .query(Query::GetPackClosure {
+                digest: p[3],
+                after: None,
+                limit: None,
+            })
             .unwrap()["objects"],
     );
     assert!(pack3
@@ -182,7 +198,11 @@ fn closures_contain_only_what_the_root_requires() {
         .all(|d| !closure.contains(d) || shared_manifest(&h, &root, ns, *d)));
     let obj = h
         .client(&root, ns)
-        .query(Query::GetObjectClosure { digest: p[0] })
+        .query(Query::GetObjectClosure {
+            digest: p[0],
+            after: None,
+            limit: None,
+        })
         .unwrap();
     assert_eq!(obj["missing"], serde_json::json!([]));
 }

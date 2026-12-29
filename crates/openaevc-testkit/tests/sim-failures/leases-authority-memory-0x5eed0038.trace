@@ -1,0 +1,46 @@
+seed 0x5eed0038
+step 42: Depend P0 eg=7 on P1: model expects OK, runtime answered AlreadyExists: edge already exists
+
+   0 a2 Create                       want OK                     got OK
+   1 a0 AddWork P0 eg=1              want OK                     got OK
+   2 a1 AddWork P0 eg=2              want OK                     got OK
+   3    Advance 9999 ms
+   4 a0 Reopen P0 eg=3               want InvalidTransition      got InvalidTransition
+   5 a0 Start P0 eg=3                want OK                     got OK
+   6 a0 Cancel X0                    want OK                     got OK
+   7 a2 AddWork P0 eg=3              want OK                     got OK
+   8 a0 AddWork P0 eg=4              want OK                     got OK
+   9 a0 Start P0 eg=5                want OK                     got OK
+  10 a2 Promote P0 g=4               want NotQualified           got NotQualified
+  11 a1 Start P0 eg=5                want OK                     got OK
+  12 a0 Submit X1 b=Some("2")        want OK                     got OK
+  13 a0 Complete X1                  want OK                     got OK
+  14 a2 Start P0 eg=5                want OK                     got OK
+  15 a0 Qualify P0 g=5               want InvalidTransition      got InvalidTransition
+  16 a2 Cancel X3                    want OK                     got OK
+  17 a2 Promote P0 g=5               want NotQualified           got NotQualified
+  18 a1 Submit X2 b=None             want OK                     got OK
+  19 a0 Promote P0 g=5               want NotQualified           got NotQualified
+  20 a2 Create                       want OK                     got OK
+  21 a0 AddWork P0 eg=5              want OK                     got OK
+  22 a1 Depend P0 eg=6 on P1         want OK                     got OK
+  23 a2 Verify P0 g=7 b=Some("2")    want InvalidTransition      got InvalidTransition
+  24 a0 AddWork P1 eg=1              want OK                     got OK
+  25 a2 AddWork P1 eg=2              want OK                     got OK
+  26 a0 Start P1 eg=3                want OK                     got OK
+  27 a0 Heartbeat X4 g=3             want OK                     got OK
+  28 a1 Submit X2 b=Some("1")        want StaleGeneration        got StaleGeneration
+  29 a2 Promote P1 g=3               want NotQualified           got NotQualified
+  30 a2 Start P1 eg=3                want OK                     got OK
+  31 a2 Submit X5 b=None             want OK                     got OK
+  32 a1 Verify P1 g=4 b=None         want InvalidTransition      got InvalidTransition
+  33 a2 Heartbeat X5 g=4             want StaleGeneration        got StaleGeneration
+  34 a2 Complete X5                  want OK                     got OK
+  35 a1 Complete X2                  want StaleGeneration        got StaleGeneration
+  36    Advance 3000 ms
+  37 replay of an accepted envelope
+  38    Advance 12000 ms
+  39 a2 Reopen P0 eg=6               want StaleGeneration        got StaleGeneration
+  40 a0 Heartbeat X4 g=3             want ExecutionLost          got ExecutionLost
+  41    Advance 9999 ms
+  42 a1 Depend P0 eg=7 on P1         want OK                     got AlreadyExists

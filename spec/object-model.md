@@ -51,6 +51,8 @@ Rejection codes for object bytes, checked in this order: bytes that do not hash 
 | `receipt` | command receipt (runtime-signed) | — |
 | `baseline` | composition commitment | members, policies |
 | `journal_checkpoint` | signed journal head | — |
+| `host_call_transcript` *(v0.2)* | host calls of one contract-0.2 `apply_effect` (AEVC-EXT-0013) | effect proposal, extension manifest, recorded content blobs |
+| `blob_manifest` *(v0.2)* | ordered chunk list of one large content (AEVC-XCH-0005) | chunk blobs, in order |
 
 **AEVC-OBJ-0004** The closure of an object is the transitive set of its references. Every object in the closure MUST be present and valid for the root object to validate.
 

@@ -64,6 +64,36 @@ fn tampered_journal_prevents_startup() {
     assert_eq!(e.code, ErrorCode::StorageIntegrityError);
 }
 
+/// A forged event whose own hash was recomputed is exposed by the next event's link
+/// (AEVC-EVT-0003; §16.4 `mutant.journal_link_unchecked`).
+#[test]
+fn a_rehashed_forged_event_breaks_the_hash_chain() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Identity::generate();
+    let ns = {
+        let h = Harness::sqlite(dir.path());
+        let ns = h.create_namespace(&root);
+        for _ in 0..2 {
+            h.client(&root, ns)
+                .cmd(Command::RegisterPrincipal {
+                    principal: Identity::generate().new_principal(),
+                })
+                .unwrap();
+        }
+        ns
+    };
+    reopen(dir.path()).unwrap();
+    {
+        let store = SqliteStore::open(dir.path(), SqliteOptions::create()).unwrap();
+        store
+            .forge_event_for_tests(&ns, 2, serde_json::json!({"forged": true}), true)
+            .unwrap();
+    }
+    let e = reopen(dir.path()).unwrap_err();
+    assert_eq!(e.code, ErrorCode::StorageIntegrityError, "{e}");
+    assert!(e.message.contains("link"), "{e}");
+}
+
 fn journal_with_checkpoint(dir: &std::path::Path) -> NamespaceId {
     let store = SqliteStore::open(dir, SqliteOptions::create()).unwrap();
     let h = Harness::build(Arc::new(store), FixedClock::new(EPOCH_2025), |c| {

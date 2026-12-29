@@ -8,7 +8,7 @@ import os
 import struct
 import sys
 
-from ._generated import CONTRACT_VERSION, PROTOCOL_VERSION
+from ._generated import CONTRACT_VERSION, PROTOCOL_VERSION, PROTOCOL_VERSION_MIN
 from .canonical import decode, encode
 
 MAX_FRAME = 16 * 1024 * 1024
@@ -42,7 +42,16 @@ def _write(stream, msg: dict) -> None:
 
 
 def artifact_digest(path: str) -> str:
-    """SHA-256 of the extension artifact (the executable file being run)."""
+    """The artifact digest for the manifest.
+
+    The host passes the digest it verified in `AEVC_ARTIFACT_DIGEST` and runs a verified copy of
+    exactly those bytes (AEVC-EXT-0021), so the extension need not re-read itself at startup. An
+    older host does not set it; then this is the SHA-256 of the file at `path`. The host compares
+    the manifest against its own verification either way.
+    """
+    host = os.environ.get("AEVC_ARTIFACT_DIGEST")
+    if host and host.startswith("sha256:") and len(host) == 71:
+        return host
     with open(path, "rb") as f:
         return "sha256:" + hashlib.sha256(f.read()).hexdigest()
 
@@ -74,7 +83,7 @@ class Extension:
 
 
 def version_range() -> dict:
-    return {"min": PROTOCOL_VERSION, "max": PROTOCOL_VERSION}
+    return {"min": PROTOCOL_VERSION_MIN, "max": PROTOCOL_VERSION}
 
 
 def contract_range() -> dict:
