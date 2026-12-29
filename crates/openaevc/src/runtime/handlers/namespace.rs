@@ -97,7 +97,7 @@ pub(crate) fn create(
     tx.put(
         crate::runtime::derived::META,
         &crate::runtime::derived::meta_key(&ns),
-        &crate::runtime::derived::Descriptor::current(0),
+        &crate::runtime::derived::Descriptor::current(0, Default::default()),
     )?;
     Ok(CommandResult {
         id: Some(ns.to_string()),

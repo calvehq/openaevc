@@ -309,6 +309,10 @@ pub trait Store: Send + Sync {
         after: Option<&str>,
         limit: usize,
     ) -> Result<Vec<(String, AggregateRecord)>>;
+    /// The number of aggregates of `kind` whose key starts with `prefix`.
+    fn count_aggregates(&self, kind: &str, prefix: &str) -> Result<u64> {
+        Ok(self.list_aggregates(kind, prefix)?.len() as u64)
+    }
     /// Loads and digest-verifies an object (`STORAGE_INTEGRITY_ERROR` on mismatch).
     fn get_object(&self, digest: &Digest) -> Result<Option<ImmutableObject>>;
     fn has_object(&self, digest: &Digest) -> Result<bool>;

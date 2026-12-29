@@ -1003,6 +1003,30 @@ impl Store for SqliteStore {
         .transpose()
     }
 
+    fn count_aggregates(&self, kind: &str, prefix: &str) -> Result<u64> {
+        // Keys sharing `prefix` sort in [prefix, prefix with its last byte incremented).
+        let Some(end) = prefix
+            .strip_suffix(|c: char| c.is_ascii() && c != '\x7f')
+            .map(|head| {
+                format!(
+                    "{head}{}",
+                    (prefix.as_bytes()[prefix.len() - 1] + 1) as char
+                )
+            })
+        else {
+            return Ok(self.list_aggregates(kind, prefix)?.len() as u64);
+        };
+        let n: i64 = self
+            .conn()?
+            .query_row(
+                "SELECT COUNT(*) FROM aggregates WHERE kind=?1 AND key >= ?2 AND key < ?3",
+                params![kind, prefix, end],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        Ok(n as u64)
+    }
+
     fn list_aggregates_page(
         &self,
         kind: &str,

@@ -13,7 +13,7 @@ scan every ChangePack; §9.3 forbids that for a 10k-pack project. The M6 gate ne
 rebuildable index with equivalence, crash and duplicate-delivery properties, and ADR 0029's
 first-page budget cannot be measured without one.
 
-## Proposed decision
+## Decision
 
 1. **Storage without DDL.** Index rows live in the `aggregates` table under a reserved kind
    prefix `derived.` (here `derived.pack_status`, key `{ns}/{state}/{pack}`), plus one
@@ -104,3 +104,28 @@ first-page budget cannot be measured without one.
 - Spec: AEVC-LIFE-0012. Conformance: `lifecycle.list_change_packs`.
 - Not done: the indexed first-page latency budget (ADR 0029 decision 6) on the designated
   reference environment (PENDING_EXTERNAL).
+
+## Later status (2026-12-28): completeness defect found and fixed
+
+- The heading above read "Proposed decision" until now; the decision was authorized and
+  implemented on 2026-11-28, so only the heading changed. Formal acceptance of this ADR is
+  still the owner's to record.
+- **Defect.** The cross-check caught forged and stale rows, but not a *missing* one: a pack whose
+  row was deleted or never written was silently left out of its state's listing, with
+  `index_stale: false`. The specification already required the answer to equal the
+  authoritative one; its sentence allowing a damaged index to "omit or delay rows" contradicted
+  that and was corrected.
+- **Fix (algorithm version 2).** The descriptor counts the packs in each state, maintained in the
+  same commit as the rows. A derived page is served only when the state's row count equals that
+  count and every row on the page matches its pack; with keys unique per pack, the rows are then
+  exactly that state's packs. Otherwise a fresh listing is answered by the authoritative scan
+  (`index_stale: true`) and a derived cursor is refused with `CONFLICT`. `index verify` also
+  compares the counts. Version-1 descriptors are not usable: their listings use the scan until
+  `index rebuild`. Counting adds one range count over the state's index rows per page.
+- **Residual, for the owner.** The rows and the descriptor are outside the state commitment.
+  Someone who can write the database and edits both consistently (deletes a row *and*
+  decrements that state's count to match) can still hide a pack from a derived
+  page; `index verify` detects it. Closing that too would mean committing the per-state counts
+  in authoritative, hash-chained state (a schema change), or giving up the index's speed.
+  Test: `derived_index.rs::a_missing_row_is_detected_not_silently_omitted`.
+

@@ -87,6 +87,13 @@ Work toward protocol 0.2.0. Data root schema stays 1 (no DDL change).
   handshake case prints them on failure.
 
 ### Fixed
+- A derived `ListChangePacks` page could silently leave out a pack whose index row was missing
+  (`index_stale: false`). The index descriptor now counts packs per state (algorithm version 2),
+  and a derived page is served only when the row count matches and every row checks out;
+  otherwise the listing falls back to the authoritative scan (`index_stale: true`) or refuses a
+  derived cursor with `CONFLICT` (AEVC-LIFE-0012, ADR 0030). Version-1 descriptors are not used
+  until `openaevc-inspect index rebuild`. `store::Store` gains `count_aggregates` (with a default
+  implementation).
 - `max_page = 0` is refused when the runtime opens. It used to answer every bounded listing with
   an empty page.
 - Qualification and promotion now re-read every evidence object they count, and its payload, so

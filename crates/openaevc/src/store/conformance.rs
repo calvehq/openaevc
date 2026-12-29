@@ -429,6 +429,15 @@ pub fn run_storage_profile(make: &dyn Fn() -> Box<dyn Store>) {
         .list_aggregates_page("test", "zzz", None, 10)
         .unwrap()
         .is_empty());
+    // Counts agree with the listing, at the prefix's both ends.
+    assert_eq!(s.count_aggregates("test", &prefix).unwrap(), 1);
+    assert_eq!(s.count_aggregates("test", &fx.agg_key).unwrap(), 1);
+    assert_eq!(
+        s.count_aggregates("test", &format!("{}x", fx.agg_key))
+            .unwrap(),
+        0
+    );
+    assert_eq!(s.count_aggregates("test", "zzz").unwrap(), 0);
     // A cursor before the prefix starts the page at the prefix.
     assert_eq!(
         s.list_aggregates_page("test", &prefix, Some(""), 10)

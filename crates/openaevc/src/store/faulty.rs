@@ -89,6 +89,10 @@ impl Store for FaultyStore {
         self.check(kind)?;
         self.inner.list_aggregates_page(kind, prefix, after, limit)
     }
+    fn count_aggregates(&self, kind: &str, prefix: &str) -> Result<u64> {
+        self.check(kind)?;
+        self.inner.count_aggregates(kind, prefix)
+    }
     fn get_object(&self, d: &Digest) -> Result<Option<ImmutableObject>> {
         self.inner.get_object(d)
     }

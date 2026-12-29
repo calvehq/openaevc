@@ -4,9 +4,13 @@
 //! commitment: they are disposable and rebuildable from the authoritative pack aggregates,
 //! and nothing that authorizes (commands, policy, promotion) ever reads them (INV-024).
 //! They are maintained eagerly, in the same commit as the pack change, but only while the
-//! Namespace's descriptor says `CURRENT` for this algorithm version. Queries cross-check every
-//! row against the authoritative pack, so a stale or corrupted index can hide or delay a
-//! listing but never change an answer's content.
+//! Namespace's descriptor says `CURRENT` for this algorithm version. The descriptor also counts
+//! the packs in each state. A derived page is served only when that state's row count equals the
+//! count and every row on the page matches its authoritative pack: a missing, extra or stale row
+//! sends the listing to the authoritative scan (or refuses a derived cursor), so a damaged index
+//! never silently shortens an answer.
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -18,7 +22,9 @@ use crate::runtime::Result;
 
 pub(crate) const PACK_STATUS: &str = "derived.pack_status";
 pub(crate) const META: &str = "derived.meta";
-pub(crate) const ALGORITHM_VERSION: u32 = 1;
+/// 2: the descriptor counts packs per state (completeness check). Version-1 descriptors are not
+/// usable: those listings use the authoritative scan until `index rebuild`.
+pub(crate) const ALGORITHM_VERSION: u32 = 2;
 
 /// Projection descriptor (plan §9.2), key `{ns}/pack_status`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,15 +34,19 @@ pub struct Descriptor {
     /// Increments in every commit that changes an index row; cursors carry it (MA-21).
     pub change_counter: u64,
     pub status: String,
+    /// Packs per state, maintained with the rows; a state's row count must equal it.
+    #[serde(default)]
+    pub counts: BTreeMap<String, u64>,
 }
 
 impl Descriptor {
-    pub fn current(change_counter: u64) -> Self {
+    pub fn current(change_counter: u64, counts: BTreeMap<String, u64>) -> Self {
         Descriptor {
             schema_version: 1,
             algorithm_version: ALGORITHM_VERSION,
             change_counter,
             status: "CURRENT".into(),
+            counts,
         }
     }
 
@@ -58,6 +68,15 @@ fn state_name(s: PackState) -> String {
 
 pub fn row_key(ns: &NamespaceId, state: PackState, pack: PackId) -> String {
     format!("{ns}/{}/{pack}", state_name(state))
+}
+
+/// The per-state pack counts a set of packs implies (rebuild oracle).
+fn counts_for<'a>(packs: impl IntoIterator<Item = &'a ChangePack>) -> BTreeMap<String, u64> {
+    let mut counts = BTreeMap::new();
+    for p in packs {
+        *counts.entry(state_name(p.state)).or_insert(0) += 1;
+    }
+    counts
 }
 
 /// The index rows a set of packs implies: `(key, value)`, deterministic (rebuild oracle).
@@ -106,12 +125,21 @@ pub(crate) fn maintain(tx: &mut Tx<'_>) -> Result<()> {
                 continue;
             }
             if o.state != new.state {
+                let from = state_name(o.state);
+                match d.counts.get(&from).copied().unwrap_or(0) {
+                    0 | 1 => d.counts.remove(&from),
+                    n => d.counts.insert(from, n - 1),
+                };
+                *d.counts.entry(state_name(new.state)).or_insert(0) += 1;
                 let k = row_key(&tx.ns, o.state, o.id);
                 // A missing row (dropped or corrupted index) is not an error here.
                 if tx.peek::<Value>(PACK_STATUS, &k)?.is_some() {
                     tx.delete(PACK_STATUS, &k)?;
                 }
             }
+        }
+        if old.is_none() {
+            *d.counts.entry(state_name(new.state)).or_insert(0) += 1;
         }
         let k = row_key(&tx.ns, new.state, new.id);
         tx.put(PACK_STATUS, &k, &json!({"generation": new.generation}))?;
@@ -142,7 +170,14 @@ pub(crate) fn list(
     let d: Option<Descriptor> = tx.peek(META, &meta_key(&tx.ns))?;
     let entry =
         |p: &ChangePack| json!({"pack": p.id, "state": p.state, "generation": p.generation});
-    if let (Some(state), Some(d), false) = (state, d.filter(Descriptor::usable), authoritative) {
+    let authoritative_cursor = after.as_deref().is_some_and(|a| a.starts_with("a:"));
+    let mut damaged = false;
+    if let (Some(state), Some(d), false, false) = (
+        state,
+        d.filter(Descriptor::usable),
+        authoritative,
+        authoritative_cursor,
+    ) {
         let mut cursor = None;
         if let Some(a) = &after {
             let mut it = a.splitn(3, ':');
@@ -155,13 +190,17 @@ pub(crate) fn list(
             cursor = Some(pack.to_owned());
         }
         let prefix = format!("{}/{}/", tx.ns, state_name(state));
-        let after_key = cursor.map(|p| format!("{prefix}{p}"));
+        // Complete: as many rows as the state has packs. With every row on the page matching
+        // its pack, the rows are exactly that state's packs (keys are unique per pack).
+        let complete = tx.rt.store.count_aggregates(PACK_STATUS, &prefix)?
+            == d.counts.get(&state_name(state)).copied().unwrap_or(0);
+        let after_key = cursor.as_ref().map(|p| format!("{prefix}{p}"));
         let page =
             tx.rt
                 .store
                 .list_aggregates_page(PACK_STATUS, &prefix, after_key.as_deref(), limit)?;
         let mut packs = Vec::new();
-        let mut stale = false;
+        let mut stale = !complete;
         for (key, _) in &page {
             let id = key.rsplit('/').next().unwrap_or_default();
             let auth: Option<ChangePack> = tx.peek(records::PACK, &format!("{}/{id}", tx.ns))?;
@@ -170,15 +209,23 @@ pub(crate) fn list(
                 _ => stale = true,
             }
         }
-        let next = (page.len() == limit)
-            .then(|| page.last())
-            .flatten()
-            .and_then(|(k, _)| k.rsplit('/').next())
-            .map(|p| format!("d:{}:{p}", d.change_counter));
-        return Ok(json!({
-            "packs": packs, "next": next, "index": "derived", "index_stale": stale,
-            "scanned": page.len(), "source_seq": tx.head_seq(),
-        }));
+        if !stale {
+            let next = (page.len() == limit)
+                .then(|| page.last())
+                .flatten()
+                .and_then(|(k, _)| k.rsplit('/').next())
+                .map(|p| format!("d:{}:{p}", d.change_counter));
+            return Ok(json!({
+                "packs": packs, "next": next, "index": "derived", "index_stale": false,
+                "scanned": page.len(), "source_seq": tx.head_seq(),
+            }));
+        }
+        // A damaged index: earlier pages of this session may be short, so they are refused;
+        // a fresh listing is answered by the authoritative scan.
+        if cursor.is_some() {
+            return Err(conflict("the derived index is damaged"));
+        }
+        damaged = true;
     }
     // Authoritative: every pack, filtered and ordered by ID; the snapshot is the journal head.
     let head = tx.head_seq();
@@ -216,7 +263,7 @@ pub(crate) fn list(
         .map(|p| format!("a:{head}:{}", p.id));
     Ok(json!({
         "packs": page.iter().map(|p| entry(p)).collect::<Vec<_>>(), "next": next,
-        "index": "authoritative", "index_stale": false, "scanned": scanned, "source_seq": head,
+        "index": "authoritative", "index_stale": damaged, "scanned": scanned, "source_seq": head,
     }))
 }
 
@@ -260,6 +307,16 @@ pub fn index_verify(store: &dyn Store, ns: &NamespaceId) -> Result<Vec<String>> 
         }
     }
     let packs = packs_of(store, ns)?;
+    if let Some(r) = store.get_aggregate(META, &meta_key(ns))? {
+        let d: Descriptor = r.decode()?;
+        let counts = counts_for(&packs);
+        if d.counts != counts {
+            problems.push(format!(
+                "descriptor counts {:?} != packs per state {counts:?}",
+                d.counts
+            ));
+        }
+    }
     let want: std::collections::BTreeMap<String, Value> =
         rows_for(ns, &packs).into_iter().collect();
     let have: std::collections::BTreeMap<String, Value> = rows_of(store, ns)?
@@ -322,7 +379,7 @@ pub fn index_rebuild(store: &dyn Store, ns: &NamespaceId) -> Result<()> {
         kind: META.into(),
         key: meta_key(ns),
         expected_version: meta.map_or(0, |r| r.version),
-        body: serde_json::to_value(Descriptor::current(counter))
+        body: serde_json::to_value(Descriptor::current(counter, counts_for(&packs)))
             .map_err(|e| err::internal(e.to_string()))?,
     });
     store.commit(b)

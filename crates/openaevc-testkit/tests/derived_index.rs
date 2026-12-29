@@ -4,7 +4,7 @@
 //! derived from it (INV-024), and page cost independent of the Namespace size.
 
 use openaevc::protocol::*;
-use openaevc::store::{AggregatePut, Store, WriteBatch};
+use openaevc::store::{AggregateDelete, AggregatePut, Store, WriteBatch};
 use openaevc_testkit::*;
 use serde_json::{json, Value};
 
@@ -145,9 +145,8 @@ fn drop_corrupt_and_rebuild_never_change_answers_or_authority() {
     let packs = populate(&h, &root, ns);
     let c = h.client(&root, ns);
     let oracle: Vec<_> = STATES.iter().map(|s| all(&c, Some(*s), true).0).collect();
-    assert!(openaevc::runtime::index_verify(&*store, &ns)
-        .unwrap()
-        .is_empty());
+    let probs = openaevc::runtime::index_verify(&*store, &ns).unwrap();
+    assert!(probs.is_empty(), "{probs:?}");
 
     // Drop: listings fall back to the authoritative scan; maintenance does not resurrect rows.
     openaevc::runtime::index_drop(&*store, &ns).unwrap();
@@ -183,7 +182,7 @@ fn drop_corrupt_and_rebuild_never_change_answers_or_authority() {
         }
     }
 
-    // Corrupt: a forged row claims an OPEN pack is SEALED, and a real row is removed.
+    // Corrupt: a forged row claims an OPEN pack is SEALED.
     let open = packs[0];
     let forged = format!("{ns}/SEALED/{open}");
     store
@@ -234,6 +233,90 @@ fn drop_corrupt_and_rebuild_never_change_answers_or_authority() {
     assert_eq!(
         all(&h.client(&root, ns), Some(PackState::Promoted), false).1,
         "derived"
+    );
+}
+
+/// A missing row never silently shortens a listing: the descriptor's per-state count exposes it,
+/// a fresh listing is answered by the authoritative scan, and a derived cursor is refused.
+#[test]
+fn a_missing_row_is_detected_not_silently_omitted() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Identity::generate();
+    let (h, store) = Harness::sqlite_with_store(dir.path(), None);
+    let ns = h.create_namespace(&root);
+    populate(&h, &root, ns);
+    let c = h.client(&root, ns);
+    let (oracle, _) = all(&c, Some(PackState::Open), true);
+    assert!(oracle.len() > 3, "several pages");
+    // A derived cursor issued before the damage.
+    let first = list(&c, Some(PackState::Open), None, 2, false).unwrap();
+    assert_eq!(first["index"], "derived");
+    let cursor = first["next"].as_str().unwrap().to_owned();
+
+    // Remove the row of a pack on a later page, leaving the descriptor and counter unchanged.
+    let victim = &oracle[oracle.len() - 1];
+    let key = format!("{ns}/OPEN/{victim}");
+    let version = store
+        .get_aggregate("derived.pack_status", &key)
+        .unwrap()
+        .unwrap()
+        .version;
+    store
+        .commit(WriteBatch {
+            deletes: vec![AggregateDelete {
+                kind: "derived.pack_status".into(),
+                key,
+                expected_version: version,
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+
+    let e = list(&c, Some(PackState::Open), Some(cursor), 2, false).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Conflict, "{e}");
+    let page = list(&c, Some(PackState::Open), None, 100, false).unwrap();
+    assert_eq!(page["index"], "authoritative", "{page}");
+    assert_eq!(page["index_stale"], true, "{page}");
+    let listed: Vec<String> = page["packs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["pack"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(listed, oracle, "the answer is complete");
+    // Following the fallback's cursors gives the same complete answer.
+    let (paged, kind) = {
+        let mut out = vec![];
+        let mut after = None;
+        loop {
+            let page = list(&c, Some(PackState::Open), after, 3, false).unwrap();
+            out.extend(
+                page["packs"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|p| p["pack"].as_str().unwrap().to_owned()),
+            );
+            match page["next"].as_str() {
+                Some(n) => after = Some(n.to_owned()),
+                None => break (out, page["index"].clone()),
+            }
+        }
+    };
+    assert_eq!(paged, oracle);
+    assert_eq!(kind, "authoritative");
+    assert!(openaevc::runtime::index_verify(&*store, &ns)
+        .unwrap()
+        .iter()
+        .any(|p| p.starts_with("missing")));
+    // Rebuild repairs it; listings are derived and complete again.
+    openaevc::runtime::index_rebuild(&*store, &ns).unwrap();
+    assert!(openaevc::runtime::index_verify(&*store, &ns)
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        all(&c, Some(PackState::Open), false),
+        (oracle, "derived".to_owned())
     );
 }
 
