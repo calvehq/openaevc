@@ -212,3 +212,16 @@ silently downgraded object.
   it re-registers them.
 - **Request records.** Nonces stay unique for the retention horizon R (default 7 days), not just
   the freshness window (ADR 0020): clients must generate a fresh random nonce per envelope.
+- **Content-determined object stamps.** A client that builds an immutable object itself (for
+  example a `blob` for `PutImmutableObject`) must stamp it with
+  `protocol::compat::object_version(kind, &body)`, never with `PROTOCOL_VERSION`. An object that
+  uses only protocol-0.1 content is `0.1.0`, and any other stamp is refused with
+  `CANONICAL_ENCODING_ERROR` (AEVC-VER-0007). Found by the Calve qualification run.
+- **Re-running an indeterminate invocation.** An external-class verifier invocation that did
+  not complete stays `INDETERMINATE`. That happens when the runner is unconfined, when the
+  invocation was refused mid-run (a denied host call included), or after a crash. The next
+  `RunVerification` of the same verifier on the same subject is refused with `CONFLICT` naming
+  the invocation, until it is sent with `rerun_of: <invocation>` (AEVC-EXT-0014). A retry after
+  granting a missing capability is such a re-run. Integrations must surface the possibly
+  applied side effects to their user before re-running, never add `rerun_of` silently. Found by
+  the Calve qualification run.

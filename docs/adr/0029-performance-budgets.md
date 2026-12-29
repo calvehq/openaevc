@@ -43,7 +43,7 @@ All figures come from one host: Intel i5-8300H (4 vCPUs under WSL2, Linux 6.6), 
 | Lookups per query | — | **not measured** (needs store instrumentation; part of the derived-index work) | |
 | Recovery scan with a crash backlog | — | **not measured** (startup above has no backlog) | |
 | Large objects | peak RSS during chunked admission | 96 MiB admission: RSS +2 MiB; a 2^63-byte claim refused at decode with < 4 MiB growth. Exchange (Scenario K, 160 MiB growth bound): in-process SQLite 300 MiB profile +37 MiB; remote daemon +76 to +103 MiB at 24 and 300 MiB. Throughput is **not measured** | `chunked_rss.rs`; `scenario.k` |
-| Indexed first page / status read at L | — | **not measured**. The derived index exists (ADR 0030), but the targets need the reference environment | |
+| Indexed first page / status read at L | — | **not measured on the reference environment**. Supplemental hosted figures (2026-12-29) are in the later-status section below | `bench_queries.rs` |
 
 ## Proposed decision
 
@@ -81,3 +81,33 @@ All figures come from one host: Intel i5-8300H (4 vCPUs under WSL2, Linux 6.6), 
 - SHA-256 throughput bounds large-object admission (INV-053 re-hashes the content). At this
   host's 33 MB/s, a 4 GiB manifest needs about 2 minutes of hashing. That is recorded for the D9
   design, not optimised here.
+
+## Later status (2026-12-29): first hosted measurements (supplemental)
+
+The qualification workflow (`.github/workflows/qualification.yml`, `native-linux.sh`) ran the
+benchmarks on candidate `862e2c8` on a GitHub-hosted `ubuntu-24.04` runner. That runner is
+**not** the reference environment:
+
+- a VM with 4 vCPUs (2 cores × 2 threads, AMD EPYC 9V45) shared with other tenants, not 4
+  dedicated cores;
+- 15 GiB RAM;
+- ext4 on NVMe mounted `nobarrier,data=writeback`, a weaker durability setting than a
+  reference host should use;
+- fsync median 0.5 ms and maximum 248 ms; I/O PSI peak avg10 29 %.
+
+These figures are **supplemental**. They neither meet nor fail a budget, R-06 is not deferred
+on their strength, and gate M6 stays NOT MET until the reference runs are made.
+
+Results (3 runs of 50 samples after 20 warm-up queries, median of the runs):
+
+| Area | 10 000 packs | 100 000 packs | Provisional target |
+|---|---|---|---|
+| Indexed first page, OPEN (p95) | 0.73 ms | 4.6 ms | ≤ 100 ms |
+| Indexed first page, SEALED (p95) | 0.66 ms | 2.0 ms | ≤ 100 ms |
+| Status read, `GetChangePack` (p95) | 0.10 ms | 0.25 ms | ≤ 150 ms |
+| Startup with full verification, median of 5 | 263 ms | 3.1 s | ≤ 10 s |
+| Peak RSS of the query benchmark | 20 MiB | 63 MiB | — |
+
+Startup includes the whole-chain re-hash added on 2026-12-29 (AEVC-REC-0002). The O11 and D7
+benchmarks and the load test also passed. The raw files are kept with the run's workflow
+artifacts, for 90 days.
