@@ -376,3 +376,50 @@ fn packs_written_under_another_index_version_mark_it_stale() {
         .iter()
         .any(|p| p["pack"] == added.to_string()));
 }
+
+/// With the counts intact, a row naming a pack of another state is still caught by the check
+/// of every row against its pack: an OPEN row swapped for a SEALED pack's row never lists that
+/// pack as OPEN.
+#[test]
+fn a_swapped_row_is_caught_by_its_pack_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Identity::generate();
+    let (h, store) = Harness::sqlite_with_store(dir.path(), None);
+    let ns = h.create_namespace(&root);
+    populate(&h, &root, ns);
+    let c = h.client(&root, ns);
+    let (open, _) = all(&c, Some(PackState::Open), true);
+    let (sealed, _) = all(&c, Some(PackState::Sealed), true);
+    let (gone, swapped) = (&open[0], &sealed[0]);
+    let old = format!("{ns}/OPEN/{gone}");
+    let version = store
+        .get_aggregate("derived.pack_status", &old)
+        .unwrap()
+        .unwrap()
+        .version;
+    store
+        .commit(WriteBatch {
+            aggregates: vec![AggregatePut {
+                kind: "derived.pack_status".into(),
+                key: format!("{ns}/OPEN/{swapped}"),
+                expected_version: 0,
+                body: json!({"generation": 1}),
+            }],
+            deletes: vec![AggregateDelete {
+                kind: "derived.pack_status".into(),
+                key: old,
+                expected_version: version,
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+    let page = list(&c, Some(PackState::Open), None, 100, false).unwrap();
+    let listed: Vec<String> = page["packs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["pack"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(page["index"], "authoritative", "{page}");
+    assert_eq!(listed, open, "the answer is the authoritative one");
+}

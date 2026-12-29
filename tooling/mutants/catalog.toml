@@ -185,6 +185,10 @@ replace = "                Some(p) => packs.push(entry(&p)),"
 kind = "testkit"
 test = "derived_index"
 name = "drop_corrupt_and_rebuild_never_change_answers_or_authority"
+[[mutant.checks]]
+kind = "testkit"
+test = "derived_index"
+name = "a_swapped_row_is_caught_by_its_pack_state"
 
 [[mutant]]
 id = "mutant.idempotency_fingerprint_skipped"
