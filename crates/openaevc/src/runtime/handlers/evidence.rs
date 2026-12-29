@@ -630,33 +630,47 @@ pub(crate) fn remediation_subject(
     cand: &Candidate,
 ) -> Result<crate::extension::wire::RemediationSubject> {
     let failed = unsuccessful_executions(tx, cand)?;
-    let first = cand
-        .effects
-        .iter()
-        .position(|fx| failed.contains(&fx.provenance.execution));
-    let unsuccessful: Vec<_> = cand
-        .effects
-        .iter()
-        .filter(|fx| failed.contains(&fx.provenance.execution))
-        .cloned()
-        .collect();
-    let targets: BTreeSet<&ResourceRef> = unsuccessful.iter().map(|fx| &fx.target).collect();
-    let later = first
-        .map(|i| {
-            cand.effects[i..]
-                .iter()
-                .filter(|fx| {
-                    !failed.contains(&fx.provenance.execution) && targets.contains(&fx.target)
-                })
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default();
+    let (unsuccessful, later) = remediation_effects(&cand.effects, &failed);
     Ok(crate::extension::wire::RemediationSubject {
         candidate: s.candidate,
         unsuccessful_effects: unsuccessful,
         later_effects: later,
     })
+}
+
+/// AEVC-LIFE-0010: every effect of an unsuccessful execution, and every later effect on the
+/// same targets. A target is identified without its version (AEVC-VRF-0008), since later
+/// writes to a resource carry new version digests, and "later" is per target: after the first
+/// unsuccessful effect on that target.
+fn remediation_effects(
+    effects: &[crate::protocol::AppliedEffect],
+    failed: &BTreeSet<crate::protocol::ExecutionId>,
+) -> (
+    Vec<crate::protocol::AppliedEffect>,
+    Vec<crate::protocol::AppliedEffect>,
+) {
+    let id = |r: &ResourceRef| (r.kind.clone(), r.locator.clone(), r.extension.clone());
+    let mut first_failure = std::collections::BTreeMap::new();
+    for (i, fx) in effects.iter().enumerate() {
+        if failed.contains(&fx.provenance.execution) {
+            first_failure.entry(id(&fx.target)).or_insert(i);
+        }
+    }
+    let unsuccessful = effects
+        .iter()
+        .filter(|fx| failed.contains(&fx.provenance.execution))
+        .cloned()
+        .collect();
+    let later = effects
+        .iter()
+        .enumerate()
+        .filter(|(i, fx)| {
+            !failed.contains(&fx.provenance.execution)
+                && first_failure.get(&id(&fx.target)).is_some_and(|f| i > f)
+        })
+        .map(|(_, fx)| fx.clone())
+        .collect();
+    (unsuccessful, later)
 }
 
 /// An INDETERMINATE external invocation blocks further runs of the same verifier on the same
@@ -1037,4 +1051,60 @@ pub(crate) fn refresh_qualification(
         generation: Some(s.generation),
         ..Default::default()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::{AppliedEffect, EffectId, ExecutionId};
+
+    fn eff(n: u8, locator: &str, version: Option<u8>, execution: &ExecutionId) -> AppliedEffect {
+        let mut fx: AppliedEffect = serde_json::from_value(json!({
+            "id": EffectId::from_bytes([1, 2, 3, 4, 5, 6, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, n]).unwrap(),
+            "work_unit": "wku_agjdus24nvyadaareizuivlgo4",
+            "kind": "kv.set",
+            "target": {"kind": "kv.entry", "locator": locator, "extension": "org.x.kv"},
+            "payload": {},
+            "preconditions": [],
+            "outputs": [],
+            "outcome": {},
+            "provenance": {
+                "actor": "pri_agjdus24nvyadaareizuivlgo4",
+                "caller": "pri_agjdus24nvyadaareizuivlgo4",
+                "provider": "org.x.provider",
+                "harness": "org.x.harness",
+                "grants": [],
+                "request_id": "req_agjdus24nvyadaareizuivlgo4",
+                "pack": "cpk_agjdus24nvyadaareizuivlgo4",
+                "generation": 1,
+                "execution": execution,
+                "runtime_instance": "rti_agjdus24nvyadaareizuivlgo4",
+                "inputs": [],
+            },
+        }))
+        .unwrap();
+        fx.target.version = version.map(|v| crate::crypto::sha256(&[v]));
+        fx
+    }
+
+    /// A later write to the same resource carries a new version digest and still counts; an
+    /// earlier write to a target counts only after that target's own failure.
+    #[test]
+    fn later_effects_follow_each_target_without_its_version() {
+        let bad: ExecutionId = "exe_agjdus24nvyadaareizuivlgo4".parse().unwrap();
+        let good: ExecutionId = "exe_agjdus24nvyadaareizuivlgoa".parse().unwrap();
+        let effects = vec![
+            eff(0, "t1", Some(1), &bad),
+            eff(1, "t1", Some(2), &good),
+            eff(2, "t2", None, &good),
+            eff(3, "t2", None, &bad),
+            eff(4, "t2", Some(3), &good),
+            eff(5, "t3", None, &good),
+        ];
+        let failed = BTreeSet::from([bad]);
+        let (unsuccessful, later) = remediation_effects(&effects, &failed);
+        let ids = |v: &[AppliedEffect]| v.iter().map(|fx| fx.id).collect::<Vec<_>>();
+        assert_eq!(ids(&unsuccessful), vec![effects[0].id, effects[3].id]);
+        assert_eq!(ids(&later), vec![effects[1].id, effects[4].id]);
+    }
 }
